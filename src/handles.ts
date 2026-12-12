@@ -82,7 +82,8 @@ function excluder(cwd: string, base: string, patterns: string[]): (absolute: str
   const anyDepth: string[] = [];
   const fromCwd: string[] = [];
   for (const pattern of patterns) {
-    const glob = pattern.split(sep).join("/").replace(/\/+$/, "");
+    let glob = pattern.split(sep).join("/");
+    while (glob.endsWith("/")) glob = glob.slice(0, -1);
     if (isAbsolute(pattern)) fromCwd.push(hide(relative(cwd, pattern) || "**"));
     else if (glob.startsWith("**/")) anyDepth.push(hide(glob));
     // like .gitignore, a bare name or extension applies at any depth
