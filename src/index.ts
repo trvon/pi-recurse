@@ -1,16 +1,19 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createAdvisor } from "./advisor.js";
 import { runChild } from "./child.js";
 import { describeConfig, loadConfig } from "./config.js";
+import { guideModel } from "./guide.js";
 import { HandleStore } from "./handles.js";
 import { JobStore } from "./jobs.js";
-import { registerJobReminder, registerTools, restoreStructuredResults, steeringGuideline } from "./tools.js";
+import { registerJobReminder, registerTools, restoreStructuredResults } from "./tools.js";
 import { Worker } from "./worker.js";
 
+export { Advisor, createAdvisor } from "./advisor.js";
 export { CHILD_EXCLUDED_TOOLS, childPrompt, runChild } from "./child.js";
 export { CONFIG_FILE, configPaths, DEFAULTS, describeConfig, loadConfig, parseModelSpec, resolveConfig } from "./config.js";
 export { HandleStore } from "./handles.js";
 export { JobStore, MAX_JOBS } from "./jobs.js";
-export { registerJobReminder, registerTools, restoreStructuredResults, steeringGuideline } from "./tools.js";
+export { advisorGuideline, registerJobReminder, registerTools, restoreStructuredResults, steeringGuideline } from "./tools.js";
 export { isLocalModel, Worker } from "./worker.js";
 
 /**
@@ -22,8 +25,9 @@ export default function piRecurse(pi: ExtensionAPI): void {
   const { config, sources, warnings } = loadConfig();
   const store = new HandleStore();
   const worker = new Worker(config);
+  const advisor = createAdvisor(config);
   const register = (api: ExtensionAPI, depth: number, view: HandleStore, jobs: JobStore): void => {
-    registerTools(api, { store: view, worker, config, depth, jobs, runChild: (req) => runChild(req, { store: req.store, worker, config, register }) });
+    registerTools(api, { store: view, worker, advisor, config, depth, jobs, runChild: (req) => runChild(req, { store: req.store, worker, config, register }) });
     registerJobReminder(api, jobs, config.exposure === "direct" ? "rlm_wait" : "tools.rlm_wait");
   };
   const jobs = new JobStore();
@@ -32,16 +36,8 @@ export default function piRecurse(pi: ExtensionAPI): void {
   // background jobs never outlive the session that started them
   pi.on("session_shutdown", () => jobs.dispose());
 
-  // Point the model at the RLM tools for large inputs; only when they are reachable this turn.
-  const guideline = steeringGuideline(config.exposure === "direct" ? "direct" : "codemode");
-  pi.on("before_agent_start", (event) => {
-    if (!config.steer) return;
-    const options = event.systemPromptOptions as { selectedTools?: string[]; promptGuidelines?: string[] };
-    const gate = config.exposure === "direct" ? "rlm_load" : "codemode";
-    if (!options.selectedTools?.includes(gate)) return;
-    options.promptGuidelines ??= [];
-    if (!options.promptGuidelines.includes(guideline)) options.promptGuidelines.push(guideline);
-  });
+  // After the job reminder: work is reviewed once its background answers are in.
+  guideModel(pi, config, advisor);
 
   let warned = false;
   pi.on("session_start", (_event, ctx) => {

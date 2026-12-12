@@ -46,7 +46,17 @@ export interface RecurseConfig {
   childConcurrency: number;
   /** Maximum assistant turns per child. */
   childMaxTurns: number;
-  /** Add a system prompt guideline that points the model at the RLM tools for large inputs. */
+  /** Stronger model that reviews work through rlm_advise. Unset: no rlm_advise tool. */
+  advisor: { provider: string; model: string } | undefined;
+  /** Thinking level for reviews. */
+  advisorThinking: ThinkingLevel;
+  /** Output budget per review, including reasoning tokens. */
+  advisorMaxTokens: number;
+  /** Total rlm_advise calls allowed per process. */
+  advisorMaxCalls: number;
+  /** Largest prompt (task + work + evidence) sent to the advisor, in characters. */
+  advisorMaxPromptChars: number;
+  /** Point the model at the RLM tools for large inputs, and at the advisor when there is one. */
   steer: boolean;
 }
 
@@ -70,6 +80,11 @@ export interface RecurseConfigFile {
   childTimeoutMs?: number;
   childConcurrency?: number;
   childMaxTurns?: number;
+  advisor?: string | null;
+  advisorThinking?: ThinkingLevel;
+  advisorMaxTokens?: number;
+  advisorMaxCalls?: number;
+  advisorMaxPromptChars?: number;
   steer?: boolean;
 }
 
@@ -101,6 +116,11 @@ export const DEFAULTS: RecurseConfig = {
   childTimeoutMs: 600_000,
   childConcurrency: 1,
   childMaxTurns: 8,
+  advisor: undefined,
+  advisorThinking: "medium",
+  advisorMaxTokens: 8192,
+  advisorMaxCalls: 20,
+  advisorMaxPromptChars: 200_000,
   steer: true,
 };
 
@@ -112,6 +132,9 @@ const INTEGERS = {
   workerMaxTokens: 1,
   childConcurrency: 1,
   childMaxTurns: 1,
+  advisorMaxTokens: 1,
+  advisorMaxCalls: 1,
+  advisorMaxPromptChars: 1000,
   maxCalls: 1,
   maxPromptChars: 1000,
   maxLoadBytes: 1024,
@@ -119,6 +142,9 @@ const INTEGERS = {
   maxDepth: 0,
   childTimeoutMs: 1000,
 } as const satisfies Partial<Record<keyof RecurseConfigFile, number>>;
+
+/** setTimeout fires at once for longer delays. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 export function parseModelSpec(spec: string | undefined | null): { provider: string; model: string } | undefined {
   if (!spec) return undefined;
@@ -151,15 +177,20 @@ export function resolveConfig(layers: { source: string; data: unknown }[]): Load
     const bad = (key: string, why: string) => warnings.push(`${source}: ${key} ${why}; ignored`);
     for (const key of Object.keys(raw)) {
       const value = raw[key];
-      if (key in INTEGERS) {
+      if (Object.hasOwn(INTEGERS, key)) {
         const min = INTEGERS[key as keyof typeof INTEGERS];
-        if (typeof value === "number" && Number.isInteger(value) && value >= min) config[key as keyof typeof INTEGERS] = value;
-        else bad(key, `must be an integer >= ${min}`);
+        const max = key === "childTimeoutMs" ? MAX_TIMEOUT_MS : Number.MAX_SAFE_INTEGER;
+        if (typeof value === "number" && Number.isInteger(value) && value >= min && value <= max) config[key as keyof typeof INTEGERS] = value;
+        else bad(key, key === "childTimeoutMs" ? `must be an integer from ${min} to ${max}` : `must be an integer >= ${min}`);
       } else if (key === "worker" || key === "childModel") {
         const target = key === "worker" ? "worker" : "child";
         if (value === null) config[target] = undefined;
         else if (typeof value === "string" && parseModelSpec(value)) config[target] = parseModelSpec(value);
         else bad(key, 'must look like "provider/model" (or null for the session model)');
+      } else if (key === "advisor") {
+        if (value === null) config.advisor = undefined;
+        else if (typeof value === "string" && parseModelSpec(value)) config.advisor = parseModelSpec(value);
+        else bad(key, 'must look like "provider/model" (or null for no advisor)');
       } else if (key === "exposure") {
         if (value === "codemode" || value === "direct") config.exposure = value;
         else bad(key, 'must be "codemode" or "direct"');
@@ -170,7 +201,7 @@ export function resolveConfig(layers: { source: string; data: unknown }[]): Load
         if (value === null) config.workerSystemPrompt = undefined;
         else if (typeof value === "string") config.workerSystemPrompt = value;
         else bad(key, "must be a string (or null for no system prompt)");
-      } else if (key === "childThinking" || key === "workerThinking") {
+      } else if (key === "childThinking" || key === "workerThinking" || key === "advisorThinking") {
         if (typeof value === "string" && (THINKING as readonly string[]).includes(value)) config[key] = value as ThinkingLevel;
         else bad(key, `must be one of ${THINKING.join(", ")}`);
       } else if (key === "workerTemperature") {
@@ -230,6 +261,11 @@ export function describeConfig(config: RecurseConfig): RecurseConfigFile {
     childTimeoutMs: config.childTimeoutMs,
     childConcurrency: config.childConcurrency,
     childMaxTurns: config.childMaxTurns,
+    advisor: spec(config.advisor),
+    advisorThinking: config.advisorThinking,
+    advisorMaxTokens: config.advisorMaxTokens,
+    advisorMaxCalls: config.advisorMaxCalls,
+    advisorMaxPromptChars: config.advisorMaxPromptChars,
     steer: config.steer,
   };
 }

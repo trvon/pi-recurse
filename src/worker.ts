@@ -74,12 +74,24 @@ export function isLocalModel(model: unknown): boolean {
   return a === 127 || a === 10 || a === 0 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
 }
 
+/** What differs between the worker and the advisor beyond their settings. */
+export interface WorkerRole {
+  /** Tool and setting named when the call budget is used up. */
+  tool: string;
+  budgetKey: string;
+  /** undefined leaves the provider's default; some reasoning models reject any other. */
+  temperature: number | undefined;
+}
+
 export class Worker {
   private calls = 0;
   private readonly limiter: Limiter;
   private readonly childLimiters = new Map<number, Limiter>();
 
-  constructor(private readonly config: RecurseConfig) {
+  constructor(
+    private readonly config: RecurseConfig,
+    private readonly role: WorkerRole = { tool: "llm_query", budgetKey: "maxCalls", temperature: config.workerTemperature },
+  ) {
     this.limiter = new Limiter(config.concurrency);
   }
 
@@ -140,7 +152,7 @@ export class Worker {
     const prompt = this.buildPrompt(input);
     const message = await this.limiter.run(() => {
       if (this.calls >= this.config.maxCalls) {
-        throw new Error(`llm_query budget of ${this.config.maxCalls} calls is used up (maxCalls in pi-recurse.json)`);
+        throw new Error(`${this.role.tool} budget of ${this.config.maxCalls} calls is used up (${this.role.budgetKey} in pi-recurse.json)`);
       }
       this.calls++;
       // completeSimple maps provider-neutral reasoning to the model's native options.
@@ -155,7 +167,7 @@ export class Worker {
           signal,
           maxTokens: input.maxTokens ?? this.config.workerMaxTokens,
           reasoning: this.config.workerThinking === "off" ? undefined : this.config.workerThinking,
-          temperature: this.config.workerTemperature,
+          temperature: this.role.temperature,
         },
       );
     }, signal);

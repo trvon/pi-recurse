@@ -32,14 +32,15 @@ Tools are codemode-only by default (`exposure: "codemode"`). They return structu
 
 | Tool | Result |
 |---|---|
-| `rlm_load({ paths?, text?, exclude? })` | Load paths, globs or literal text. Return `{ handle, files, lines, chars, bytes, skipped }`. Skip dependency directories, build output and binary files when scanning directories. |
-| `rlm_peek({ handle?, pattern? \| file? \| lines? \| chars? \| list_files?, ... })` | Search lines, read a file or range, or list files. No selector returns a file list and hint, not the whole input. `max_chars` clips file/range text, not regex matches. `grep`, `regex`, `query` and `search` alias `pattern`. |
+| `rlm_load({ paths?, text?, exclude? })` | Load paths, globs or literal text. Return `{ handle, files, lines, chars, bytes, skipped, unmatched }`. Skip binary files, and `node_modules`, `.git`, `dist`, `build`, `build-*`, `.venv` and `__pycache__` below the directory a path or glob starts from. Names starting with a dot are skipped unless named. `exclude` globs are relative to the working directory; one without a slash applies at any depth. Fail when nothing matches. |
+| `rlm_peek({ handle?, pattern? \| file? \| lines? \| chars? \| list_files?, ... })` | Search lines, read a file or range, or list files. With `file`, `lines` and `chars` count within that file, as do the line numbers of matches. No selector returns a file list and hint, not the whole input. `max_chars` clips file/range text, not regex matches. `grep`, `regex`, `query` and `search` alias `pattern`. |
 | `llm_query({ prompt, handle?, file?, lines?, chars?, text?, system?, model?, max_tokens? })` | Ask the worker about selected text. Return `{ text, model, stop_reason, truncated, empty, duration_ms, input_tokens?, output_tokens?, error? }`. |
 | `llm_query_batched({ queries: [...] })` | Run worker queries up to `concurrency`. Return the same status/usage fields in ordered results with per-item errors; report progress. |
 | `rlm_query({ task, handle?, file?, lines?, chars?, text?, model? })` | Run a child session one level deeper. Return `{ answer, depth, model, handle? }`. Children have no `bash`, `edit` or `write`. Unavailable at `maxDepth`. |
 | `rlm_handles({ drop? })` | List handles or drop them to free memory. |
 | `rlm_wait({ jobs?, any?, timeout_ms? })` | Collect background jobs. Return `{ done, pending }`; each done item's `result` is what the call would have returned. Pending jobs keep running. |
 | `rlm_jobs({ cancel? })` | List background jobs without collecting them, or cancel running ones. |
+| `rlm_advise({ task, work, evidence?, focus? })` | Have the `advisor` model review work. Return `{ verdict, advice, model, calls_left }`; `verdict` is `approve`, `revise` or `unclear`. Only in the top-level session, and only when `advisor` is set. The model is told to use it; see [Advisor](docs/USAGE.md#advisor). |
 
 `llm_query`, `llm_query_batched` and `rlm_query` take `background: true` to return `{ job }` at once. The model can keep working (read files, search, plan) while a slow worker runs, then collect the answers with `rlm_wait`. Jobs end with their session; before the agent finishes, pi-recurse reminds it once of jobs it has not collected.
 
@@ -77,18 +78,24 @@ Every key is optional.
 | `maxLoadBytes` | `67108864` (64 MiB) | Maximum input bytes per load. |
 | `maxLoadFiles` | `5000` | Maximum paths per file load. |
 | `exposure` | `"codemode"` | Set `"direct"` to list tools directly to the model too. |
-| `steer` | `true` | Add an RLM-use guideline when codemode or the direct RLM tools are active. |
+| `steer` | `true` | Add an RLM-use guideline when codemode or the direct RLM tools are active, and have the model get its work reviewed when `advisor` is set. |
 | `maxDepth` | `2` | Maximum recursion depth; `0` disables `rlm_query`. |
 | `childModel` | worker, then session model | Child model as `"provider/model"`. |
 | `childThinking` | `"low"` | Child thinking level: `off`, `minimal`, `low`, `medium`, `high`. |
-| `childTimeoutMs` | `600000` | Child deadline including resource/session initialization, after acquiring a child slot. |
+| `childTimeoutMs` | `600000` | At most `2147483647`. Child deadline including resource/session initialization, after acquiring a child slot. |
 | `childConcurrency` | `1` | Active child sessions **per depth**, shared across the tree; separate levels avoid parent/descendant deadlock. |
 | `childMaxTurns` | `8` | Maximum assistant turns per child before cancellation. |
+| `advisor` | none | Stronger model for `rlm_advise`, as `"provider/model"`. Unset or `null`: no `rlm_advise` tool. |
+| `advisorThinking` | `"medium"` | Advisor reasoning: `off`, `minimal`, `low`, `medium`, `high`. |
+| `advisorMaxTokens` | `8192` | Output-token cap per review, including reasoning. A review cut off here is an error. |
+| `advisorMaxCalls` | `20` | Review budget per Pi process, separate from `maxCalls`. |
+| `advisorMaxPromptChars` | `200000` | Maximum review length: task, work and evidence. |
 
 Model selection order:
 
 - Worker: per-call `model` → `worker` → current session model.
 - Child: per-call `model` → `childModel` → `worker` → current session model.
+- Advisor: `advisor` only. It never falls back to another model.
 
 Models must exist in Pi's registry: built-in providers, `models.json`, or provider extensions. pi-recurse does not download models. Model IDs can contain slashes, such as `openrouter/vendor/model`. Set `worker` or `childModel` to `null` to clear that setting and restore its fallback chain.
 
@@ -107,7 +114,7 @@ Extensions such as pi-tscg can replace tool-result text and cause Pi to drop `st
 Tools also accept text containing a known handle ID and default to the latest handle. To avoid depending on hook order, exclude RLM tools from result rewriting. For pi-tscg, set this in `~/.pi/tscg.json` or `.pi/tscg.json`:
 
 ```json
-{ "resultExcludeTools": ["edit", "write", "notebook_edit", "notebookedit", "rlm_load", "rlm_peek", "llm_query", "llm_query_batched", "rlm_handles", "rlm_query"] }
+{ "resultExcludeTools": ["edit", "write", "notebook_edit", "notebookedit", "rlm_load", "rlm_peek", "llm_query", "llm_query_batched", "rlm_handles", "rlm_query", "rlm_wait", "rlm_jobs", "rlm_advise"] }
 ```
 
 ## Development
@@ -120,7 +127,7 @@ npm run bench
 
 After building, install a local checkout with `pi install /absolute/path/to/pi-recurse`.
 
-Coverage includes all `src/**/*.ts`. CI requires 95% statements, 90% branches, 95% functions and 95% lines. HTML, JSON and LCOV reports are in `coverage/`. Child lifecycle tests use a mocked SDK; tests make no model requests.
+Coverage includes all `src/**/*.ts`. CI requires 95% statements, 90% branches, 95% functions and 95% lines. HTML, JSON and LCOV reports are in `coverage/`. Integration tests run the real SDK with scripted models; tests make no model requests. Property tests are seeded: `FUZZ_RUNS=20000` searches harder, `FUZZ_SEED=<seed> FUZZ_RUNS=1` replays a failure.
 
 `npm run bench` measures local handle operations. For an **opt-in live worker benchmark** using configured model credentials, build then run `node scripts/bench-worker.mjs provider/model default`. Compare with `baseline` to reproduce the previous unbounded generation behavior; both runs cancel after 60 seconds. This is not part of tests and does not change configuration. To collect a CPU profile of handle operations after building:
 

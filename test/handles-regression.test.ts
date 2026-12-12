@@ -1,6 +1,6 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HandleStore } from "../src/handles.js";
 
@@ -64,5 +64,45 @@ describe("handle range/search regressions", () => {
     await writeFile(join(root, "one.txt"), "one");
     await writeFile(join(root, "two.txt"), "two");
     await expect(new HandleStore().loadFiles(["one.txt", "two.txt"], { cwd: root, maxBytes: 100, maxFiles: 1 })).rejects.toThrow(/limit is 1/);
+  });
+});
+
+describe("loading directories", () => {
+  async function tree(...paths: string[]) {
+    const root = await mkdtemp(join(tmpdir(), "pi-recurse-tree-"));
+    roots.push(root);
+    for (const path of paths) {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), path);
+    }
+    return async (patterns: string[], exclude: string[] = [], cwd = root) => {
+      const store = new HandleStore();
+      const { handle } = await store.loadFiles(patterns, { cwd, maxBytes: 1e6, maxFiles: 100, exclude });
+      return store.get(handle).files.map((f) => f.path.replaceAll("\\", "/"));
+    };
+  }
+
+  it("skips dependency and build directories at any depth, however the directory is named", async () => {
+    const load = await tree("src/a.ts", "src/build.ts", "src/builder/x.ts", "src/node_modules/d/i.js", "src/dist/o.js", "src/build/o.js", "src/build-debug/o.js", "src/gen/g.ts", "node_modules/d/i.js");
+    const kept = ["src/a.ts", "src/build.ts", "src/builder/x.ts", "src/gen/g.ts"];
+    for (const pattern of ["src", "src/", "src/**/*", ".", "**/*", "./src"]) expect(await load([pattern])).toEqual(kept);
+    for (const exclude of ["**/gen/**", "src/gen/**", "src/gen", "./src/gen/", "s*/gen/**", "gen", "gen/", "g.*"]) expect(await load(["src"], [exclude])).toEqual(kept.slice(0, 3));
+  });
+
+  it("loads an excluded kind of directory when it is named directly", async () => {
+    const load = await tree("node_modules/dep/i.js", "node_modules/dep/node_modules/x/i.js");
+    expect(await load(["node_modules/dep"])).toEqual(["node_modules/dep/i.js"]);
+  });
+
+  it("treats glob characters in existing directory names literally", async () => {
+    const load = await tree("app/[id]/page.ts", "app/i/wrong.ts");
+    expect(await load(["app/[id]"])).toEqual(["app/[id]/page.ts"]);
+    expect(await load(["app/[id]/*.ts"])).toEqual(["app/[id]/page.ts"]);
+  });
+
+  it("applies excludes to directories outside the working directory", async () => {
+    const load = await tree("cwd/x.ts", "other/a.ts", "other/node_modules/i.js", "other/gen/g.ts");
+    const cwd = join(roots.at(-1) ?? "", "cwd");
+    expect(await load(["../other"], ["**/gen/**"], cwd)).toEqual(["../other/a.ts"]);
   });
 });

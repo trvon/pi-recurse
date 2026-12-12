@@ -1,8 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
+import type { Advisor } from "./advisor.js";
 import type { ChildRequest, ChildResult } from "./child.js";
 import type { RecurseConfig } from "./config.js";
-import type { HandleStore } from "./handles.js";
+import { type HandleStore, lineSlice } from "./handles.js";
 import type { JobStore } from "./jobs.js";
 import { type ModelRuntime, type QueryInput, type QueryResult, type Worker, workerRuntime } from "./worker.js";
 
@@ -16,10 +17,10 @@ const ContextRef = {
   handle: Type.Optional(Type.String({ description: "Handle from rlm_load whose text becomes the context. With file/lines/chars and no handle: the most recently loaded handle." })),
   file: Type.Optional(Type.String({ description: "Only this loaded file of the handle (exact or path suffix)." })),
   lines: Type.Optional(
-    Type.Object({ start: Type.Integer({ minimum: 1 }), count: Type.Integer({ minimum: 1 }) }, { description: "Only these lines of the handle text (1-based)." }),
+    Type.Object({ start: Type.Integer({ minimum: 1 }), count: Type.Integer({ minimum: 1 }) }, { description: "Only these lines (1-based): of the file when file is given, else of the whole handle text." }),
   ),
   chars: Type.Optional(
-    Type.Object({ start: Type.Integer({ minimum: 0 }), end: Type.Integer({ minimum: 0 }) }, { description: "Only this character range of the handle text." }),
+    Type.Object({ start: Type.Integer({ minimum: 0 }), end: Type.Integer({ minimum: 0 }) }, { description: "Only this character range: of the file when file is given, else of the whole handle text." }),
   ),
 };
 
@@ -79,9 +80,21 @@ function exclusiveSelectors(p: Record<string, unknown>, keys: string[]): void {
 }
 
 function validateContext(p: { text?: string; handle?: string; file?: string; lines?: unknown; chars?: unknown }): void {
-  exclusiveSelectors(p, ["text", "file", "lines", "chars"]);
+  exclusiveSelectors(p, ["text", "lines", "chars"]);
+  exclusiveSelectors(p, ["text", "file"]);
   if (p.text !== undefined && p.handle !== undefined) throw new Error("text cannot be combined with handle");
 }
+
+const TextRef = Type.Object({ ...ContextRef, text: Type.Optional(Type.String({ description: "Literal text, instead of a handle." })) });
+
+const AdviseParams = Type.Object({
+  task: Type.String({ description: "The original task and its requirements, as the user gave them." }),
+  work: Type.String({ description: "The complete answer, plan or code to review." }),
+  evidence: Type.Optional(
+    Type.Array(TextRef, { maxItems: 64, description: "Source material to check the work against. Each item is literal text, or a handle, optionally narrowed by file, lines or chars." }),
+  ),
+  focus: Type.Optional(Type.String({ description: "What you are least sure about." })),
+});
 
 const HANDLE_DOC = "Handle from rlm_load. Defaults to the most recently loaded handle.";
 
@@ -148,6 +161,16 @@ export function steeringGuideline(exposure: "codemode" | "direct"): string {
   );
 }
 
+/** System prompt guideline for rlm_advise; added only when an advisor is configured. */
+export function advisorGuideline(exposure: "codemode" | "direct"): string {
+  const t = exposure === "codemode" ? "tools." : "";
+  return (
+    `Before giving a final answer to a task that took several steps, have a stronger model check it: ${t}rlm_advise({ task, work, evidence }) ` +
+    "with the source text your conclusions rest on as evidence. Fix what it reports. Only the verdict \"approve\" means the work passed. " +
+    "Its calls are limited: send finished work, and skip it for simple questions."
+  );
+}
+
 /** Script-side recipe, shown with rlm_load in codemode's tool listing. */
 export const LOAD_GUIDELINES = [
   'Typical flow: const h = await tools.rlm_load({ paths: ["src"] }); const { files } = await tools.rlm_peek({ handle: h.handle, pattern, files_only: true }); ' +
@@ -160,7 +183,7 @@ export const LOAD_GUIDELINES = [
 ];
 
 /** Names of the tools this package registers; used to restore their structured results. */
-export const TOOL_NAMES = new Set(["rlm_load", "rlm_peek", "llm_query", "llm_query_batched", "rlm_handles", "rlm_query", "rlm_wait", "rlm_jobs"]);
+export const TOOL_NAMES = new Set(["rlm_load", "rlm_peek", "llm_query", "llm_query_batched", "rlm_handles", "rlm_query", "rlm_wait", "rlm_jobs", "rlm_advise"]);
 
 /**
  * Tool-result rewriters (for example pi-tscg's result compression) replace the text content of
@@ -177,24 +200,37 @@ export function restoreStructuredResults(pi: ExtensionAPI): void {
   });
 }
 
-export function contextFor(store: HandleStore, p: QueryParamsT): string | undefined {
+type Selector = Static<typeof TextRef>;
+
+/** Whether the arguments name any text at all. */
+function selects(p: Selector): boolean {
+  return Boolean(p.text !== undefined || p.handle || p.file || p.lines || p.chars);
+}
+
+/**
+ * The text a set of selectors names, with a label saying exactly what it is. With `file`, `lines`
+ * and `chars` count within that file, matching the line numbers rlm_peek reports.
+ */
+export function selectText(store: HandleStore, p: Selector): { label: string; text: string } {
   validateContext(p);
-  if (p.text !== undefined) return p.text;
-  if (!p.handle && !p.file && !p.lines && !p.chars) return undefined;
+  if (p.text !== undefined) return { label: "text", text: p.text };
   const id = store.resolve(p.handle);
-  if (p.file) return store.fileText(id, p.file).text;
-  if (p.lines) return store.lineRange(id, p.lines.start, p.lines.count);
-  if (p.chars) return store.charRange(id, p.chars.start, p.chars.end);
-  return store.get(id).text;
+  const h = store.get(id);
+  const source = p.file ? store.fileText(id, p.file) : { path: h.label, text: h.text };
+  if (p.lines) return { label: `${source.path} lines ${p.lines.start}-${p.lines.start + p.lines.count - 1}`, text: lineSlice(source.text, p.lines.start, p.lines.count) };
+  if (p.chars) return { label: `${source.path} chars ${p.chars.start}-${p.chars.end}`, text: source.text.slice(p.chars.start, p.chars.end) };
+  return { label: source.path, text: source.text };
 }
 
 function toInput(store: HandleStore, p: QueryParamsT): QueryInput {
-  return { prompt: p.prompt, context: contextFor(store, p), system: p.system, model: p.model, maxTokens: p.max_tokens };
+  return { prompt: p.prompt, context: selects(p) ? selectText(store, p).text : undefined, system: p.system, model: p.model, maxTokens: p.max_tokens };
 }
 
 export interface ToolDeps {
   store: HandleStore;
   worker: Worker;
+  /** Reviewer behind rlm_advise; the tool is not registered without it. */
+  advisor?: Advisor;
   /** Background jobs of the session these tools belong to. */
   jobs: JobStore;
   config: RecurseConfig;
@@ -235,7 +271,8 @@ async function runBatch(
  */
 export function registerJobReminder(pi: ExtensionAPI, jobs: JobStore, wait = "tools.rlm_wait"): void {
   let reminded = false;
-  pi.on("agent_start", () => {
+  // Not agent_start: that also fires for the turn this reminder asks for, and would repeat it forever.
+  pi.on("before_agent_start", () => {
     reminded = false;
   });
   pi.on("agent_before_settle", () => {
@@ -270,7 +307,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
     parameters: Type.Object({
       paths: Type.Optional(Type.Array(Type.String(), { description: "Files, directories or glob patterns, relative to the working directory." })),
       text: Type.Optional(Type.String({ description: "Literal text to load instead of files." })),
-      exclude: Type.Optional(Type.Array(Type.String(), { description: "Extra glob patterns to skip." })),
+      exclude: Type.Optional(Type.Array(Type.String(), { description: "Extra glob patterns to skip, relative to the working directory, such as src/gen/**. A pattern without a slash, such as *.test.ts or fixtures, applies at any depth." })),
     }),
     outputSchema: Type.Object({
       handle: Type.String(),
@@ -280,6 +317,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       lines: Type.Number(),
       files: Type.Number(),
       skipped: Type.Array(Type.String()),
+      unmatched: Type.Array(Type.String()),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       exclusiveSelectors(params, ["text", "paths"]);
@@ -291,7 +329,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
         params.text !== undefined
           ? store.loadText(params.text)
           : await store.loadFiles(params.paths ?? [], { cwd: ctx.cwd, maxBytes: config.maxLoadBytes, maxFiles: config.maxLoadFiles, exclude: params.exclude });
-      return ok({ ...s }, `handle ${s.handle}: ${s.files} files, ${s.lines} lines, ${s.chars} chars${s.skipped.length ? `, ${s.skipped.length} binary skipped` : ""}`);
+      return ok({ ...s }, `handle ${s.handle}: ${s.files} files, ${s.lines} lines, ${s.chars} chars${s.skipped.length ? `, ${s.skipped.length} binary skipped` : ""}${s.unmatched.length ? `; no files match ${s.unmatched.join(", ")}` : ""}`);
     },
   });
 
@@ -300,12 +338,13 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
     label: "rlm_peek",
     exposure,
     description:
-      "Look at part of a loaded handle without reading all of it. Give exactly one of: `pattern` (regex search, per line; add `files_only: true` for just the matching file paths), `file` (one loaded file), `lines`, `chars`, or `list_files: true`. With none, returns the file list and these options. `handle` defaults to the most recently loaded one. Keep results small; summarize big parts with llm_query.",
+      "Look at part of a loaded handle without reading all of it. Give one of: `pattern` (regex search, per line; add `files_only: true` for just the matching file paths), `file` (one loaded file), `lines`, `chars`, or `list_files: true`. Match line numbers count within the match's file: to read around one, pass that `file` with `lines`. With none, returns the file list and these options. `handle` defaults to the most recently loaded one. Keep results small; summarize big parts with llm_query.",
     parameters: PeekParams,
     outputSchema: PeekOutput,
     prepareArguments: preparePeekArguments,
     async execute(_id, p) {
-      exclusiveSelectors(p, ["pattern", "file", "lines", "chars", "list_files"]);
+      exclusiveSelectors(p, ["pattern", "lines", "chars", "list_files"]);
+      exclusiveSelectors(p, ["pattern", "file", "list_files"]);
       if (p.files_only && p.pattern === undefined) throw new Error("files_only requires pattern");
       const cap = p.max_chars ?? 20000;
       const clip = (s: string) => (s.length > cap ? `${s.slice(0, cap)}\n... [${s.length - cap} more chars]` : s);
@@ -325,16 +364,13 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
         const files = fileList();
         return ok({ files }, `${files.length} files`);
       }
-      let text: string | undefined;
-      if (p.file) text = store.fileText(id, p.file).text;
-      else if (p.lines) text = store.lineRange(id, p.lines.start, p.lines.count);
-      else if (p.chars) text = store.charRange(id, p.chars.start, p.chars.end);
-      if (text === undefined) {
+      if (!p.file && !p.lines && !p.chars) {
         // never dump a whole handle: answer with what is available instead
         const files = fileList();
         const hint = "Pass one of: pattern (regex; files_only for paths), file, lines {start,count}, chars {start,end}, list_files.";
         return ok({ files: files.slice(0, 200), total_files: files.length, chars: h.text.length, hint }, `${files.length} files, ${h.text.length} chars. ${hint}`);
       }
+      const { text } = selectText(store, { handle: id, file: p.file, lines: p.lines, chars: p.chars });
       return ok({ text: clip(text), chars: text.length }, clip(text));
     },
   });
@@ -403,7 +439,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
     outputSchema: Type.Object({ handles: Type.Array(HandleSummaryOutput), dropped: Type.Array(Type.String()) }),
     async execute(_id, p) {
       const dropped = (p.drop ?? []).filter((h) => store.drop(h));
-      const handles = store.list().map(({ skipped: _s, ...h }) => h);
+      const handles = store.list().map(({ skipped: _s, unmatched: _u, ...h }) => h);
       return ok({ handles, dropped }, `${handles.length} handles${dropped.length ? `, dropped ${dropped.join(", ")}` : ""}`);
     },
   });
@@ -458,6 +494,35 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
     },
   });
 
+  const { advisor } = deps;
+  // Only the top-level session asks for reviews: children report to it, and calls are few and costly.
+  if (advisor && deps.depth === 0) {
+    pi.registerTool({
+      name: "rlm_advise",
+      label: "rlm_advise",
+      exposure,
+      executionMode: "parallel",
+      description:
+        "Have a stronger model review your work before you rely on it. It sees only what you pass: the task, the work, and the evidence. Returns a verdict (approve, revise, or unclear when it gave none) and its advice. Calls are limited.",
+      parameters: AdviseParams,
+      prepareArguments: ((args: unknown) => {
+        const a = args as { evidence?: unknown };
+        return Array.isArray(a?.evidence) ? { ...a, evidence: a.evidence.map(prepareQueryItem) } : args;
+      }) as (args: unknown) => Static<typeof AdviseParams>,
+      outputSchema: Type.Object({
+        verdict: Type.Union([Type.Literal("approve"), Type.Literal("revise"), Type.Literal("unclear")]),
+        advice: Type.String(),
+        model: Type.String(),
+        calls_left: Type.Number(),
+      }),
+      async execute(_id, p, signal, _onUpdate, ctx) {
+        const evidence = (p.evidence ?? []).map((e) => selectText(store, e));
+        const r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
+        return ok({ verdict: r.verdict, advice: r.advice, model: r.model, calls_left: advisor.callsLeft }, `verdict: ${r.verdict}\n${r.advice}`);
+      },
+    });
+  }
+
   if (deps.depth >= config.maxDepth) return;
 
   pi.registerTool({
@@ -486,8 +551,8 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       const sliced = p.text !== undefined || Boolean(p.file || p.lines || p.chars);
       let handle: string | undefined;
       if (sliced) {
-        const text = contextFor(store, { prompt: "", ...p }) ?? "";
-        handle = store.loadText(text, p.text !== undefined ? "text" : `${store.resolve(p.handle)} slice`, { internal: true }).handle;
+        const { label, text } = selectText(store, p);
+        handle = store.loadText(text, label, { internal: true }).handle;
       } else {
         // an explicit reference must resolve; with none, give the child the latest handle if any
         handle = p.handle !== undefined ? store.resolve(p.handle) : store.latest();
@@ -497,7 +562,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       try {
         const handles = handle ? [summarize(store, handle)] : [];
         update?.({ content: [{ type: "text", text: `sub-agent (depth ${depth}, ${name}) working` }], details: { depth } });
-        const r = await deps.runChild({ cwd: ctx.cwd, task: p.task, handles, store: childStore, depth, model, signal });
+        const r = await deps.runChild({ cwd: ctx.cwd, task: p.task, handles, store: childStore, depth, model, modelRegistry: ctx.modelRegistry, signal });
         return ok({ answer: r.answer, depth, model: name, ...(!sliced && handle ? { handle } : {}) }, r.answer);
       } finally {
         // a slice made for this call is private to it

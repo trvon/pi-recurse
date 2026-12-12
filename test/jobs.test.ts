@@ -102,7 +102,7 @@ describe("job reminder", () => {
     expect(first?.entries[0]?.content).toContain("4 queries: find TODOs");
     expect(first?.entries[0]?.content).toContain("tools.rlm_wait");
     expect(settle()).toBeUndefined();
-    handlers.get("agent_start")?.();
+    handlers.get("before_agent_start")?.();
     expect(settle()?.continue).toBe(true);
     jobs.dispose();
   });

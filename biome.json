@@ -1,11 +1,11 @@
 {
-	"$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+	"$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
 	"linter": {
 		"enabled": true,
 		"rules": {
-			"recommended": true,
+			"preset": "recommended",
 			"style": {
-				"recommended": false
+				"preset": "none"
 			},
 			"correctness": {
 				"noUnusedVariables": "error"

@@ -30,7 +30,7 @@ A batch accepts at most 256 queries. Split larger file lists into batches. Worke
 
 ## Search before querying
 
-Find candidate files with `rlm_peek({ handle, pattern, files_only: true })`. Send only those files or selected ranges to `llm_query`. Path-only searches stop at the first matching line in each file.
+Find candidate files with `rlm_peek({ handle, pattern, files_only: true })`. Send only those files or selected ranges to `llm_query`. Path-only searches stop at the first matching line in each file. To read around a match, pass its file and line back: `rlm_peek({ handle, file: m.file, lines: { start: m.line, count: 20 } })`.
 
 Ask the worker to quote evidence. Check the quotes against the input with `rlm_peek` before relying on an answer.
 
@@ -79,6 +79,39 @@ return done[0].result.results.filter((r) => !r.error && !r.empty);
 - When the agent is about to finish with jobs not collected, pi-recurse adds a reminder and lets it continue once.
 - Background calls share the same `concurrency`, `maxCalls` and `childConcurrency` limits as blocking ones. When the worker is the session's own local model, it also shares that server's parallel slots with the main conversation.
 
+## Advisor
+
+A small local model can have a stronger one check its work. Set the model in `pi-recurse.json`:
+
+```json
+{ "worker": "llamacpp/flint", "advisor": "provider/stronger-model" }
+```
+
+The model is guided to use it; there is nothing to trigger:
+
+- Its system prompt says to have finished work reviewed.
+- If it tries to finish without an approval after editing files or making three or more tool calls, it is sent back once to get a review. After a rejection it is sent back once more.
+
+It is not sent back when the session already runs on the advisor's model, when the review failed, or when `advisorMaxCalls` is used up. When such work ends without an approval for any reason, a warning says so. The second answer follows the first in the transcript. `steer: false` turns the guidance off and leaves the tool.
+
+A review looks like this in a script:
+
+```js
+const review = await tools.rlm_advise({
+  task: "Which errors does the client retry?",
+  work: answer,
+  evidence: [{ handle: repo.handle, file: "src/client.ts" }],
+  focus: "Is the timeout case handled?",
+});
+return review;
+```
+
+The advisor sees only `task`, `work`, `evidence` and `focus`, not the session. These leave the machine if the advisor is a hosted model. Pass source text as evidence: without it, the advisor can judge only whether the work is consistent.
+
+Only `approve` means the work passed. `unclear` means the reply had no verdict line. Empty and truncated replies are errors. An approval is another model's opinion, not proof; run tests where they exist.
+
+Reviews use their own budget and queue, not those of the worker.
+
 ## Handles
 
 Pass the ID from `rlm_load` as `handle`. Tools also accept the load result object or text containing exactly one known handle ID. Omit `handle` to use the most recently loaded user handle. Internal child slices do not replace that default.
@@ -99,10 +132,10 @@ Worker answers can stay in codemode `store`/`load`; for searchable aggregates ex
 - `childConcurrency` limits child sessions per depth (default `1`). Separate depth pools allow parents to await descendants without deadlock.
 - `childMaxTurns` limits assistant turns in each child (default `8`).
 - `maxDepth` limits recursion. A child at that depth has no `rlm_query` tool.
-- Children load no other extensions, skills, context files or session file. They have no `bash`, `edit` or `write`. They are read-only, not a filesystem sandbox.
+- Children load no other extensions, skills, context files or session file. They do get model providers registered by the parent's extensions. They have no `bash`, `edit` or `write`. They are read-only, not a filesystem sandbox.
 - `childTimeoutMs` starts when a child acquires its slot, before SDK initialization. Cancellation, turn limits and timeouts reject rather than return a partial answer. Late-created sessions are disposed too.
 - `workerMaxTokens` caps output including reasoning (default `512`); per-call `max_tokens` wins. `workerThinking` defaults to `off` and `workerTemperature` to `0`. Pi maps reasoning controls where the selected model/provider supports them. Inspect `stop_reason`, `truncated`, `empty`, usage and `duration_ms` on both single and batch results. Empty length-limited results include `error`. Partial answers are still truncated, not complete. No automatic retries.
-- Give only one context selector: `file`, `lines`, `chars`, or `text`. `text` cannot be combined with `handle`. File suffixes must be unique; use exact paths for duplicate basenames.
+- `file` can be narrowed by `lines` or `chars`, which then count within the file. `lines` and `chars` exclude each other, and `text` excludes every other selector and `handle`. File suffixes must be unique; use exact paths for duplicate basenames.
 - `max_chars` clips file/range peeks, not regex match/context strings. A long matching line can produce a large result. JavaScript regexes run synchronously; avoid patterns with excessive backtracking.
 
 ## Worker choice

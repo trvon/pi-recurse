@@ -130,7 +130,7 @@ export class JobStore {
     const cancelled: string[] = [];
     for (const id of ids) {
       const j = this.jobs.get(id);
-      if (!j || j.status !== "running") continue;
+      if (j?.status !== "running") continue;
       j.status = "cancelled";
       j.error = "cancelled";
       j.finished = performance.now();

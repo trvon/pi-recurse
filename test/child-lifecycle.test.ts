@@ -10,6 +10,7 @@ const sdk = vi.hoisted(() => {
   const session = {
     bindExtensions: vi.fn(async () => {}),
     prompt: vi.fn(async (_text: string) => {}),
+    messages: [{ role: "user" }, { role: "assistant", stopReason: "stop" }] as { role: string; stopReason?: string; errorMessage?: string }[],
     getLastAssistantText: vi.fn((): string | undefined => "  answer  "),
     abort: vi.fn(async () => {}),
     dispose: vi.fn(),
@@ -111,6 +112,23 @@ describe("runChild lifecycle (mock SDK, no model requests)", () => {
     sdk.session.getLastAssistantText.mockReturnValueOnce(undefined);
     await expect(runChild(request(), deps())).rejects.toThrow(/without an answer/);
     expect(sdk.session.dispose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [{ stopReason: "error", errorMessage: "server down" }, /child failed: server down/],
+    [{ stopReason: "aborted" }, /child failed: aborted/],
+    [{ stopReason: "length" }, /cut off/],
+  ])("never returns partial text from a turn that ended with %j", async (end, message) => {
+    const { messages } = sdk.session;
+    sdk.session.messages = [{ role: "assistant", ...end }];
+    sdk.session.getLastAssistantText.mockReturnValueOnce("partial");
+    try {
+      await expect(runChild(request(), deps())).rejects.toThrow(message);
+      sdk.session.messages = [];
+      await expect(runChild(request(), deps())).rejects.toThrow(/without an answer/);
+    } finally {
+      sdk.session.messages = messages;
+    }
   });
 
   it("disposes when binding or prompting fails", async () => {

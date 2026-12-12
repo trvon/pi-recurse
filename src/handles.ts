@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { glob, readFile, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { isAbsolute, join, matchesGlob, parse, relative, resolve, sep } from "node:path";
 
 export interface LoadedFile {
   path: string;
@@ -26,7 +26,10 @@ export interface HandleSummary {
   bytes: number;
   lines: number;
   files: number;
+  /** Binary files that were left out. */
   skipped: string[];
+  /** Patterns that matched no file. */
+  unmatched: string[];
 }
 
 export interface LoadOptions {
@@ -44,7 +47,79 @@ export interface GrepMatch {
   after: string[];
 }
 
-const DEFAULT_EXCLUDE = ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/build*/**", "**/.venv/**", "**/__pycache__/**"];
+/** Directories skipped below the one a pattern starts from, so naming one of these directly still loads it. */
+const SKIPPED_DIRECTORY = /^(node_modules|\.git|dist|build|build[-_].*|\.venv|__pycache__)$/;
+
+async function isDirectory(path: string): Promise<boolean> {
+  return (await stat(path).catch(() => undefined))?.isDirectory() ?? false;
+}
+
+/** Split an absolute pattern into the existing directory it starts from and the glob below that. */
+async function splitPattern(abs: string): Promise<{ base: string; rest: string }> {
+  if (await isDirectory(abs)) return { base: abs, rest: "**/*" };
+  let base = parse(abs).root;
+  const segments = abs.slice(base.length).split(sep);
+  while (segments.length > 1 && (await isDirectory(join(base, segments[0] ?? "")))) base = join(base, segments.shift() ?? "");
+  return { base, rest: segments.join("/") };
+}
+
+/** A test for paths relative to `root` against exclude patterns. Directories are excluded as a whole. */
+function excluder(root: string, patterns: string[]): (path: string, directory: boolean) => boolean {
+  // Globs do not let "**" cross names with a leading dot. An exclude should, so hide those dots.
+  const hide = (path: string) => path.replace(/(^|[/{,])\.(?=[^/.])/g, "$1\uE000");
+  const start = root.endsWith(sep) ? root : root + sep;
+  const globs = patterns.map((pattern) => {
+    const absolute = pattern.startsWith(start);
+    const glob = (absolute ? pattern.slice(start.length) : pattern).split(sep).join("/").replace(/\/+$/, "");
+    // like .gitignore, a bare name or extension applies at any depth
+    return hide(absolute || glob.includes("/") ? glob.replace(/^\.\//, "") : `**/${glob}`);
+  });
+  return (path, directory) => {
+    const p = hide(path);
+    return globs.some((g) => matchesGlob(p, g) || matchesGlob(p, `${g}/**`) || (directory && g.endsWith("/**") && matchesGlob(p, g.slice(0, -3))));
+  };
+}
+
+/**
+ * Files below `base` that match the glob `rest`, as absolute paths. This walks the tree itself:
+ * the excludes of Node's glob stop working when the root has glob characters or the pattern is absolute.
+ */
+async function* walk(base: string, rest: string, excluded: (absolute: string, directory: boolean) => boolean): AsyncGenerator<string> {
+  const depth = rest.includes("**") ? Number.POSITIVE_INFINITY : rest.split("/").length;
+  const wantsDots = /(^|[/{,])\./.test(rest);
+  const pending = [""];
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    for (const entry of await readdir(join(base, dir), { withFileTypes: true }).catch(() => [])) {
+      const path = dir ? `${dir}/${entry.name}` : entry.name;
+      const absolute = join(base, path);
+      if (entry.isDirectory()) {
+        const hidden = entry.name.startsWith(".") && !wantsDots;
+        if (!hidden && path.split("/").length < depth && !SKIPPED_DIRECTORY.test(entry.name) && !excluded(absolute, true)) pending.push(path);
+      } else if (matchesGlob(path, rest) && !excluded(absolute, false) && (entry.isFile() || (await stat(absolute).catch(() => undefined))?.isFile())) {
+        yield absolute;
+      }
+    }
+  }
+}
+
+/** Lines [start, start+count) of a text, 1-based. */
+export function lineSlice(text: string, start: number, count: number): string {
+  if (count <= 0) return "";
+  let from = 0;
+  for (let line = 1; line < Math.max(1, start); line++) {
+    const next = text.indexOf("\n", from);
+    if (next < 0) return "";
+    from = next + 1;
+  }
+  let end = from;
+  for (let line = 0; line < count; line++) {
+    const next = text.indexOf("\n", end);
+    if (next < 0) return text.slice(from);
+    if (line === count - 1) return text.slice(from, next);
+    end = next + 1;
+  }
+  return "";
+}
 
 function countLines(text: string): number {
   if (text.length === 0) return 0;
@@ -168,7 +243,7 @@ export class HandleStore {
 
   /** Load files matching `patterns` (paths or globs, relative to cwd) into one handle. */
   async loadFiles(patterns: string[], options: LoadOptions): Promise<HandleSummary> {
-    const exclude = [...DEFAULT_EXCLUDE, ...(options.exclude ?? [])];
+    const unmatched: string[] = [];
     const paths = new Set<string>();
     for (const pattern of patterns) {
       const abs = isAbsolute(pattern) ? pattern : resolve(options.cwd, pattern);
@@ -177,13 +252,20 @@ export class HandleStore {
         paths.add(abs);
         continue;
       }
-      const globPattern = st?.isDirectory() ? `${abs}/**/*` : abs;
-      for await (const p of glob(globPattern, { exclude })) {
-        paths.add(isAbsolute(p) ? p : resolve(options.cwd, p));
+      const { base, rest } = await splitPattern(abs);
+      const below = relative(options.cwd, base);
+      const root = isAbsolute(below) || below.split(sep)[0] === ".." ? base : options.cwd;
+      const test = excluder(root, options.exclude ?? []);
+      let found = false;
+      for await (const path of walk(base, rest, (p, directory) => test(relative(root, p).split(sep).join("/"), directory))) {
+        found = true;
+        paths.add(path);
         if (paths.size > options.maxFiles) break;
       }
+      if (!found) unmatched.push(pattern);
     }
 
+    if (paths.size === 0) throw new Error(`no files match ${patterns.join(", ")} in ${options.cwd}`);
     const sorted = [...paths].sort();
     if (sorted.length > options.maxFiles) {
       throw new Error(`${sorted.length}+ files match; the limit is ${options.maxFiles}. Narrow the pattern.`);
@@ -225,7 +307,7 @@ export class HandleStore {
       lines: countLines(text),
     };
     this.retain(h, false);
-    return this.summary(h, skipped);
+    return this.summary(h, skipped, unmatched);
   }
 
   /** Text of one loaded file, by exact or suffix path match. */
@@ -241,22 +323,7 @@ export class HandleStore {
 
   /** Lines [start, start+count) of the handle text, 1-based. */
   lineRange(id: string, start: number, count: number): string {
-    const text = this.get(id).text;
-    if (count <= 0) return "";
-    let from = 0;
-    for (let line = 1; line < Math.max(1, start); line++) {
-      const next = text.indexOf("\n", from);
-      if (next < 0) return "";
-      from = next + 1;
-    }
-    let end = from;
-    for (let line = 0; line < count; line++) {
-      const next = text.indexOf("\n", end);
-      if (next < 0) return text.slice(from);
-      if (line === count - 1) return text.slice(from, next);
-      end = next + 1;
-    }
-    return "";
+    return lineSlice(this.get(id).text, start, count);
   }
 
   charRange(id: string, start: number, end: number): string {
@@ -288,13 +355,17 @@ export class HandleStore {
       const file = h.files[fileIdx];
       const inFile = file && offset >= file.start && offset <= file.end;
       if (inFile) fileLine++;
-      if (re.test(line) && !line.startsWith("=== FILE: ")) {
+      // In a handle made from files, lines outside every file are the separators this store added.
+      if ((inFile || h.files.length === 0) && re.test(line)) {
+        // Context stops at the edges of the file the match is in.
+        const first = inFile ? i - (fileLine - 1) : 0;
+        const end = inFile ? first + Math.max(1, file.lines) : lines.length;
         out.push({
           file: inFile ? file.path : undefined,
           line: inFile ? fileLine : i + 1,
           text: line,
-          before: lines.slice(Math.max(0, i - context), i),
-          after: lines.slice(i + 1, i + 1 + context),
+          before: lines.slice(Math.max(first, i - context), i),
+          after: lines.slice(i + 1, Math.min(end, i + 1 + context)),
         });
       }
       offset += line.length + 1;
@@ -313,7 +384,7 @@ export class HandleStore {
         const newline = h.text.indexOf("\n", start);
         const end = newline < 0 ? file.end : Math.min(newline, file.end);
         const line = h.text.slice(start, end);
-        if (!line.startsWith("=== FILE: ") && re.test(line)) {
+        if (re.test(line)) {
           paths.push(file.path);
           break;
         }
@@ -323,7 +394,7 @@ export class HandleStore {
     return paths;
   }
 
-  private summary(h: Handle, skipped: string[]): HandleSummary {
-    return { handle: h.id, label: h.label, chars: h.text.length, bytes: h.bytes, lines: h.lines, files: h.files.length, skipped };
+  private summary(h: Handle, skipped: string[], unmatched: string[] = []): HandleSummary {
+    return { handle: h.id, label: h.label, chars: h.text.length, bytes: h.bytes, lines: h.lines, files: h.files.length, skipped, unmatched };
   }
 }

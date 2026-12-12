@@ -52,11 +52,18 @@ describe("configuration edge cases", () => {
 
   it("formats every effective setting, including direct exposure", () => {
     expect(describeConfig({ ...DEFAULTS, exposure: "direct" })).toEqual({
-      worker: null, preferLocalSessionModel: true, workerSystemPrompt: WORKER_SYSTEM_PROMPT, childModel: null, concurrency: 2, maxCalls: 500, maxPromptChars: 200_000,
+      worker: null, advisor: null, advisorThinking: "medium", advisorMaxTokens: 8192, advisorMaxCalls: 20, advisorMaxPromptChars: 200_000, preferLocalSessionModel: true, workerSystemPrompt: WORKER_SYSTEM_PROMPT, childModel: null, concurrency: 2, maxCalls: 500, maxPromptChars: 200_000,
       maxLoadBytes: 67_108_864, maxLoadFiles: 5000, exposure: "direct", maxDepth: 2,
       childThinking: "low", childTimeoutMs: 600_000, steer: true,
       workerMaxTokens: 512, workerThinking: "off", workerTemperature: 0, childConcurrency: 1, childMaxTurns: 8,
     });
+  });
+
+  it("rejects timeouts setTimeout cannot hold, and keys inherited from Object", () => {
+    const r = resolveConfig([{ source: "p", data: { childTimeoutMs: 2 ** 31, toString: 5 } }]);
+    expect(r.config).toEqual(DEFAULTS);
+    expect(r.warnings).toEqual(["p: childTimeoutMs must be an integer from 1000 to 2147483647; ignored", 'p: unknown key "toString"; ignored']);
+    expect(resolveConfig([{ source: "p", data: { childTimeoutMs: 2 ** 31 - 1 } }]).warnings).toEqual([]);
   });
 
   it("validates the steering switch without changing it on invalid input", () => {
