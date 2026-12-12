@@ -12,8 +12,10 @@ function load(file?: object) {
   if (file) writeFileSync(join(dir, "pi-recurse.json"), JSON.stringify(file));
   vi.stubEnv("PI_CODING_AGENT_DIR", dir);
   const handlers = new Map<string, Handler[]>();
+  const tools: { name: string }[] = [];
   const pi = {
-    registerTool: () => {},
+    registerTool: (t: { name: string }) => tools.push(t),
+    getAllTools: () => tools,
     registerCommand: () => {},
     on: (name: string, h: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), h]),
   } as unknown as ExtensionAPI;
