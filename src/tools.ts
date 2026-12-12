@@ -91,7 +91,7 @@ const AdviseParams = Type.Object({
   task: Type.String({ description: "The original task and its requirements, as the user gave them." }),
   work: Type.String({ description: "The complete answer, plan or code to review." }),
   evidence: Type.Optional(
-    Type.Array(TextRef, { maxItems: 64, description: "Source material to check the work against. Each item is literal text, or a handle, optionally narrowed by file, lines or chars." }),
+    Type.Array(TextRef, { maxItems: 64, description: "Source material to check the work against. Each item is literal text (file may name its source), or a handle, optionally narrowed by file, lines or chars. Handles keep files as they were when loaded: load changed files again." }),
   ),
   focus: Type.Optional(Type.String({ description: "What you are least sure about." })),
 });
@@ -516,7 +516,11 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
         calls_left: Type.Number(),
       }),
       async execute(_id, p, signal, _onUpdate, ctx) {
-        const evidence = (p.evidence ?? []).map((e) => selectText(store, e));
+        const evidence = (p.evidence ?? []).map((e) => {
+          // Models like to say which file a pasted excerpt is from. Keep the name, but not as if it were read from there.
+          if (e.text === undefined || !e.file) return selectText(store, e);
+          return { label: `${e.file} (pasted)`, text: selectText(store, { ...e, file: undefined }).text };
+        });
         const r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
         return ok({ verdict: r.verdict, advice: r.advice, model: r.model, calls_left: advisor.callsLeft }, `verdict: ${r.verdict}\n${r.advice}`);
       },

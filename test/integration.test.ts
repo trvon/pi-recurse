@@ -14,7 +14,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-async function start(main: FauxResponseStep[], advisor: string[], config: RecurseConfigFile = {}, model = "small") {
+async function start(main: FauxResponseStep[], advisor: string[], config: RecurseConfigFile = {}, model = "small", tools?: string[]) {
   const root = await mkdtemp(join(tmpdir(), "pi-recurse-sdk-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const [agentDir, cwd] = [join(root, "agent"), join(root, "project")];
@@ -43,6 +43,7 @@ async function start(main: FauxResponseStep[], advisor: string[], config: Recurs
   const { session } = await createAgentSession({
     cwd, agentDir, modelRuntime, resourceLoader, settingsManager, sessionManager: SessionManager.inMemory(cwd),
     model: model === "small" ? local.getModel() : cloud.getModel(),
+    ...(tools ? { tools } : {}),
   });
   cleanup.push(() => session.dispose());
   const notices: string[] = [];
@@ -104,6 +105,17 @@ describe("automatic review in a real session", () => {
     expect(order).toEqual(["pi-recurse-jobs", "pi-recurse-review"]);
     expect(s.session.getLastAssistantText()).toBe("three");
     expect(s.notices).toEqual([expect.stringContaining("no review was made")]);
+  });
+
+  it("says nothing about tools that an allowlist leaves out", async () => {
+    let seen = "";
+    const read = fauxAssistantMessage(["a", "b", "c"].map((n) => fauxToolCall("read", { path: `src/${n}.ts` })), { stopReason: "toolUse" });
+    const s = await start([(context) => { seen = JSON.stringify(context); return read; }, say("final")], [], {}, "small", ["read", "codemode"]);
+    await s.session.prompt("question");
+    expect(seen).not.toMatch(/rlm_(load|advise)/);
+    expect(s.reminders()).toEqual([]);
+    expect(s.notices).toEqual([]);
+    expect(s.session.getLastAssistantText()).toBe("final");
   });
 
   it("tells the user when the review budget is used up, and stops asking the model", async () => {

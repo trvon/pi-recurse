@@ -50,9 +50,11 @@ describe("parseVerdict", () => {
     ["VERDICT: approve", "approve", ""],
     ["\n**Verdict: revise**\r\n1. wrong file", "revise", "1. wrong file"],
     ["## VERDICT: `approve`.\nfine", "approve", "fine"],
+    ["1. wrong file\n\n**VERDICT: revise**\n", "revise", "1. wrong file"],
+    ["VERDICT: approve\nfine\nVERDICT: approve", "approve", "fine"],
   ])("reads %j", (text, verdict, advice) => expect(parseVerdict(text)).toEqual({ verdict, advice }));
 
-  it.each(["VERDICT: approve or revise", "VERDICT: do not approve", "VERDICT: approved?", "I approve", "Looks good.\nVERDICT: approve", ""])("never reads %j as a verdict", (text) => {
+  it.each(["VERDICT: approve or revise", "VERDICT: do not approve", "VERDICT: approved?", "I approve", "Looks good.\nVERDICT: approve\nBut see above.", "VERDICT: approve\nNo, wrong.\nVERDICT: revise", ""])("never reads %j as a verdict", (text) => {
     expect(parseVerdict(text)).toEqual({ verdict: "unclear", advice: text.trim() });
   });
 });
@@ -73,7 +75,7 @@ describe("rlm_advise", () => {
     const notes = store.loadText("one\ntwo\nthree", "notes").handle;
     const r = await call("rlm_advise", {
       task: "T", work: "W", focus: "F",
-      evidence: [{ handle: files, file: "limiter.ts" }, { handle: notes, lines: { start: 2, count: 2 } }, { handle: notes, chars: { start: 0, end: 3 } }, { handle: files, file: "limiter.ts", lines: { start: 2, count: 1 } }, { handle: notes }, { text: "literal" }],
+      evidence: [{ handle: files, file: "limiter.ts" }, { handle: notes, lines: { start: 2, count: 2 } }, { handle: notes, chars: { start: 0, end: 3 } }, { handle: files, file: "limiter.ts", lines: { start: 2, count: 1 } }, { handle: notes }, { text: "literal" }, { file: "src/x.ts", text: "quoted" }],
     });
     expect(r).toEqual({ verdict: "revise", advice: "Line 2 says otherwise.", model: "cloud/strong", calls_left: 19 });
     expect(seen[0]).toMatchObject({ model: { provider: "cloud", id: "strong" }, system: ADVISOR_SYSTEM_PROMPT });
@@ -83,6 +85,12 @@ describe("rlm_advise", () => {
     for (const part of ["<task>\nT\n</task>", "<work>\nW\n</work>", "limiter.ts\">\n/** Runs at most", '"notes lines 2-3">\ntwo\nthree\n<', '"notes chars 0-3">\none\n<', '"notes">\none\ntwo\nthree\n<', '"text">\nliteral\n<', "limiter.ts lines 2-2", "attention to: F"]) {
       expect(prompt).toContain(part);
     }
+  });
+
+  it("marks pasted text as pasted, also when it is labelled with a file", async () => {
+    const { call, seen } = setup();
+    await call("rlm_advise", { task: "t", work: "w", evidence: [{ file: "src/x.ts", text: "quoted" }] });
+    expect(seen[0]?.prompt).toContain('<evidence source="src/x.ts (pasted)">\nquoted\n</evidence>');
   });
 
   it("rejects ambiguous or missing evidence before spending a call", async () => {

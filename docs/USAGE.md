@@ -106,9 +106,9 @@ const review = await tools.rlm_advise({
 return review;
 ```
 
-The advisor sees only `task`, `work`, `evidence` and `focus`, not the session. These leave the machine if the advisor is a hosted model. Pass source text as evidence: without it, the advisor can judge only whether the work is consistent.
+The advisor sees only `task`, `work`, `evidence` and `focus`, not the session. These leave the machine if the advisor is a hosted model. Pass source text as evidence: without it, the advisor can judge only whether the work is consistent. `{ file, text }` labels pasted text with its source. A handle keeps files as they were when loaded, so load files again after changing them.
 
-Only `approve` means the work passed. `unclear` means the reply had no verdict line. Empty and truncated replies are errors. An approval is another model's opinion, not proof; run tests where they exist.
+Only `approve` means the work passed. `unclear` means the reply had no verdict line, or two that disagree. Empty and truncated replies are errors. An approval is another model's opinion, not proof; run tests where they exist.
 
 Reviews use their own budget and queue, not those of the worker.
 

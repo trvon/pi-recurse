@@ -241,10 +241,11 @@ describe("fuzz: untrusted shapes", () => {
     expect(args).toEqual(before);
   }));
 
-  it("a verdict is only ever read from the first line", () => fuzz((r) => {
+  it("a verdict is only ever read from the first or last line", () => fuzz((r) => {
     const body = r.text();
     const verdict = r.pick(["approve", "revise"] as const);
     expect(parseVerdict(`VERDICT: ${verdict}\n${body}`)).toEqual({ verdict, advice: body.trim() });
-    expect(parseVerdict(`Note.\n${body}\nVERDICT: ${verdict}`).verdict).toBe("unclear");
+    expect(parseVerdict(`Note.\n${body}\nVERDICT: ${verdict}`).verdict).toBe(verdict);
+    expect(parseVerdict(`Note.\n${body}\nVERDICT: ${verdict}\nNote.`).verdict).toBe("unclear");
   }));
 });
