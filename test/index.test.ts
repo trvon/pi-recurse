@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import piRecurse, { steeringGuideline } from "../src/index.js";
+import { advisorGuideline } from "../src/tools.js";
 
 type Handler = (event: unknown, ctx?: unknown) => unknown;
 
@@ -40,5 +41,11 @@ describe("steering", () => {
   it("follows direct exposure and can be turned off", () => {
     expect(load({ exposure: "direct" })(["rlm_load"])).toEqual([steeringGuideline("direct")]);
     expect(load({ steer: false })(["codemode"])).toEqual([]);
+  });
+
+  it("asks for a review in direct exposure only while rlm_advise is switched on", () => {
+    const start = load({ exposure: "direct", advisor: "cloud/strong" });
+    expect(start(["rlm_load"])).toEqual([steeringGuideline("direct")]);
+    expect(start(["rlm_load", "rlm_advise"])).toEqual([steeringGuideline("direct"), advisorGuideline("direct")]);
   });
 });
