@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Checks the packed tarball contents and that the built extension registers its tools.
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
 
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 const raw = execFileSync(npm, ["pack", "--dry-run", "--json"], { encoding: "utf8", shell: process.platform === "win32" });
@@ -20,11 +22,26 @@ for (const path of files) {
 }
 
 const mod = await import(pathToFileURL(resolve("dist/index.js")).href);
-const names = [];
-const events = [];
-mod.default({ registerTool: (tool) => names.push(tool.name), on: (event) => events.push(event), registerCommand: () => {} });
-if (!events.includes("tool_result")) throw new Error("expected a tool_result hook");
-const expected = ["rlm_load", "rlm_peek", "llm_query", "llm_query_batched", "rlm_handles", "rlm_wait", "rlm_jobs", "rlm_query"];
-if (JSON.stringify(names) !== JSON.stringify(expected)) throw new Error(`registered ${names.join(",")}, expected ${expected.join(",")}`);
+// Ignore the developer's own config: run from, and read settings from, an empty directory.
+const sandbox = mkdtempSync(join(tmpdir(), "pi-recurse-smoke-"));
+process.env.PI_CODING_AGENT_DIR = sandbox;
+const repo = process.cwd();
+process.chdir(sandbox);
+function register() {
+  const names = [];
+  const events = [];
+  mod.default({ registerTool: (tool) => names.push(tool.name), on: (event) => events.push(event), registerCommand: () => {} });
+  if (!events.includes("tool_result")) throw new Error("expected a tool_result hook");
+  return names;
+}
+function check(names, expected) {
+  if (JSON.stringify(names) !== JSON.stringify(expected)) throw new Error(`registered ${names.join(",")}, expected ${expected.join(",")}`);
+}
+const names = register();
+check(names, ["rlm_load", "rlm_peek", "llm_query", "llm_query_batched", "rlm_handles", "rlm_wait", "rlm_jobs", "rlm_query"]);
+writeFileSync(join(sandbox, "pi-recurse.json"), JSON.stringify({ advisor: "provider/model" }));
+check(register(), ["rlm_load", "rlm_peek", "llm_query", "llm_query_batched", "rlm_handles", "rlm_wait", "rlm_jobs", "rlm_advise", "rlm_query"]);
+process.chdir(repo);
+rmSync(sandbox, { recursive: true, force: true });
 
 console.log(`package smoke ok: ${files.size} files, tools ${names.join(", ")}`);

@@ -79,6 +79,39 @@ return done[0].result.results.filter((r) => !r.error && !r.empty);
 - When the agent is about to finish with jobs not collected, pi-recurse adds a reminder and lets it continue once.
 - Background calls share the same `concurrency`, `maxCalls` and `childConcurrency` limits as blocking ones. When the worker is the session's own local model, it also shares that server's parallel slots with the main conversation.
 
+## Advisor
+
+A small local model can have a stronger one check its work. Set the model in `pi-recurse.json`:
+
+```json
+{ "worker": "llamacpp/flint", "advisor": "provider/stronger-model" }
+```
+
+The model is guided to use it; there is nothing to trigger:
+
+- Its system prompt says to have finished work reviewed.
+- If it tries to finish without an approval after editing files or making three or more tool calls, it is sent back once to get a review. After a rejection it is sent back once more.
+
+It is not sent back when the session already runs on the advisor's model, when the review failed, or when `advisorMaxCalls` is used up. When such work ends without an approval for any reason, a warning says so. The second answer follows the first in the transcript. `steer: false` turns the guidance off and leaves the tool.
+
+A review looks like this in a script:
+
+```js
+const review = await tools.rlm_advise({
+  task: "Which errors does the client retry?",
+  work: answer,
+  evidence: [{ handle: repo.handle, file: "src/client.ts" }],
+  focus: "Is the timeout case handled?",
+});
+return review;
+```
+
+The advisor sees only `task`, `work`, `evidence` and `focus`, not the session. These leave the machine if the advisor is a hosted model. Pass source text as evidence: without it, the advisor can judge only whether the work is consistent.
+
+Only `approve` means the work passed. `unclear` means the reply had no verdict line. Empty and truncated replies are errors. An approval is another model's opinion, not proof; run tests where they exist.
+
+Reviews use their own budget and queue, not those of the worker.
+
 ## Handles
 
 Pass the ID from `rlm_load` as `handle`. Tools also accept the load result object or text containing exactly one known handle ID. Omit `handle` to use the most recently loaded user handle. Internal child slices do not replace that default.

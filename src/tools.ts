@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
+import type { Advisor } from "./advisor.js";
 import type { ChildRequest, ChildResult } from "./child.js";
 import type { RecurseConfig } from "./config.js";
 import { type HandleStore, lineSlice } from "./handles.js";
@@ -86,6 +87,15 @@ function validateContext(p: { text?: string; handle?: string; file?: string; lin
 
 const TextRef = Type.Object({ ...ContextRef, text: Type.Optional(Type.String({ description: "Literal text, instead of a handle." })) });
 
+const AdviseParams = Type.Object({
+  task: Type.String({ description: "The original task and its requirements, as the user gave them." }),
+  work: Type.String({ description: "The complete answer, plan or code to review." }),
+  evidence: Type.Optional(
+    Type.Array(TextRef, { maxItems: 64, description: "Source material to check the work against. Each item is literal text, or a handle, optionally narrowed by file, lines or chars." }),
+  ),
+  focus: Type.Optional(Type.String({ description: "What you are least sure about." })),
+});
+
 const HANDLE_DOC = "Handle from rlm_load. Defaults to the most recently loaded handle.";
 
 const PeekParams = Type.Object({
@@ -151,6 +161,16 @@ export function steeringGuideline(exposure: "codemode" | "direct"): string {
   );
 }
 
+/** System prompt guideline for rlm_advise; added only when an advisor is configured. */
+export function advisorGuideline(exposure: "codemode" | "direct"): string {
+  const t = exposure === "codemode" ? "tools." : "";
+  return (
+    `Before giving a final answer to a task that took several steps, have a stronger model check it: ${t}rlm_advise({ task, work, evidence }) ` +
+    "with the source text your conclusions rest on as evidence. Fix what it reports. Only the verdict \"approve\" means the work passed. " +
+    "Its calls are limited: send finished work, and skip it for simple questions."
+  );
+}
+
 /** Script-side recipe, shown with rlm_load in codemode's tool listing. */
 export const LOAD_GUIDELINES = [
   'Typical flow: const h = await tools.rlm_load({ paths: ["src"] }); const { files } = await tools.rlm_peek({ handle: h.handle, pattern, files_only: true }); ' +
@@ -163,7 +183,7 @@ export const LOAD_GUIDELINES = [
 ];
 
 /** Names of the tools this package registers; used to restore their structured results. */
-export const TOOL_NAMES = new Set(["rlm_load", "rlm_peek", "llm_query", "llm_query_batched", "rlm_handles", "rlm_query", "rlm_wait", "rlm_jobs"]);
+export const TOOL_NAMES = new Set(["rlm_load", "rlm_peek", "llm_query", "llm_query_batched", "rlm_handles", "rlm_query", "rlm_wait", "rlm_jobs", "rlm_advise"]);
 
 /**
  * Tool-result rewriters (for example pi-tscg's result compression) replace the text content of
@@ -209,6 +229,8 @@ function toInput(store: HandleStore, p: QueryParamsT): QueryInput {
 export interface ToolDeps {
   store: HandleStore;
   worker: Worker;
+  /** Reviewer behind rlm_advise; the tool is not registered without it. */
+  advisor?: Advisor;
   /** Background jobs of the session these tools belong to. */
   jobs: JobStore;
   config: RecurseConfig;
@@ -471,6 +493,35 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       return ok({ jobs: list, cancelled }, `${jobs.size} jobs (${jobs.running} running)${cancelled.length ? `, cancelled ${cancelled.join(", ")}` : ""}`);
     },
   });
+
+  const { advisor } = deps;
+  // Only the top-level session asks for reviews: children report to it, and calls are few and costly.
+  if (advisor && deps.depth === 0) {
+    pi.registerTool({
+      name: "rlm_advise",
+      label: "rlm_advise",
+      exposure,
+      executionMode: "parallel",
+      description:
+        "Have a stronger model review your work before you rely on it. It sees only what you pass: the task, the work, and the evidence. Returns a verdict (approve, revise, or unclear when it gave none) and its advice. Calls are limited.",
+      parameters: AdviseParams,
+      prepareArguments: ((args: unknown) => {
+        const a = args as { evidence?: unknown };
+        return Array.isArray(a?.evidence) ? { ...a, evidence: a.evidence.map(prepareQueryItem) } : args;
+      }) as (args: unknown) => Static<typeof AdviseParams>,
+      outputSchema: Type.Object({
+        verdict: Type.Union([Type.Literal("approve"), Type.Literal("revise"), Type.Literal("unclear")]),
+        advice: Type.String(),
+        model: Type.String(),
+        calls_left: Type.Number(),
+      }),
+      async execute(_id, p, signal, _onUpdate, ctx) {
+        const evidence = (p.evidence ?? []).map((e) => selectText(store, e));
+        const r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
+        return ok({ verdict: r.verdict, advice: r.advice, model: r.model, calls_left: advisor.callsLeft }, `verdict: ${r.verdict}\n${r.advice}`);
+      },
+    });
+  }
 
   if (deps.depth >= config.maxDepth) return;
 

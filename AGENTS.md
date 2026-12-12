@@ -13,6 +13,8 @@ src/index.ts     extension entry point and public exports
 src/config.ts    config files (~/.pi/agent/pi-recurse.json, .pi/pi-recurse.json) and defaults
 src/handles.ts   in-memory handle store: load, ranges, grep
 src/worker.ts    worker model calls: model resolution, budget, concurrency
+src/advisor.ts   rlm_advise reviews by a stronger model: prompt, verdict parsing, own budget
+src/guide.ts     system prompt guidelines, and the reminder to get work reviewed before finishing
 src/limiter.ts   FIFO concurrency limiter
 src/jobs.ts      background jobs per session: start, wait, cancel, dispose
 src/tools.ts     model-facing tool definitions
@@ -25,6 +27,7 @@ src/child.ts     rlm_query sub-agent: in-process SDK session with codemode and t
 - Never return a whole handle by default: peeks are capped, and sub-query prompts are bounded by `maxPromptChars`.
 - `rlm_query` children share the parent's handle store and worker (budget, concurrency); `runChild` is injected into `registerTools` so tests never start real sessions.
 - Background jobs belong to one session's `JobStore`: the root store is disposed on `session_shutdown`, a child's when `runChild` returns. Never let a job outlive its session.
+- `rlm_advise` exists only when `advisor` is set, and never falls back to another model. An empty, truncated or verdict-less reply must never read as approval.
 - `src/handles.ts` walks directories itself: excludes of Node's `glob` fail when the root has glob characters or the pattern is absolute.
 - Reminders from `agent_before_settle` reset on `before_agent_start`, never `agent_start`: the continuation they request fires `agent_start` too.
 - Children stay read-only (`CHILD_EXCLUDED_TOOLS`) and load no extensions, skills or context files besides codemode and pi-recurse. `shareProviders` gives them the parent's extension-registered model providers.

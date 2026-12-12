@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parseVerdict } from "../src/advisor.js";
 import { DEFAULTS, resolveConfig } from "../src/config.js";
 import { HandleStore, lineSlice } from "../src/handles.js";
 import { Limiter } from "../src/limiter.js";
@@ -222,8 +223,8 @@ describe("fuzz: untrusted shapes", () => {
       const layers = r.list(3, () => ({ source: "f", data: r.next() < 0.1 ? r.json() : r.object(2, KEYS) }));
       const { config } = resolveConfig(layers);
       expect(Object.keys(config).sort()).toEqual(Object.keys(DEFAULTS).sort());
-      for (const key of ["concurrency", "maxCalls", "maxLoadFiles"] as const) expect(Number.isInteger(config[key]) && config[key] >= 1).toBe(true);
-      for (const key of ["worker", "child"] as const) {
+      for (const key of ["concurrency", "maxCalls", "maxLoadFiles", "advisorMaxCalls"] as const) expect(Number.isInteger(config[key]) && config[key] >= 1).toBe(true);
+      for (const key of ["worker", "child", "advisor"] as const) {
         const m = config[key];
         if (m) expect(m.provider.length > 0 && m.model.length > 0).toBe(true);
       }
@@ -238,5 +239,12 @@ describe("fuzz: untrusted shapes", () => {
     const before = structuredClone(args);
     for (const prepare of [preparePeekArguments, prepareQueryArguments, prepareQueryItem]) prepare(args);
     expect(args).toEqual(before);
+  }));
+
+  it("a verdict is only ever read from the first line", () => fuzz((r) => {
+    const body = r.text();
+    const verdict = r.pick(["approve", "revise"] as const);
+    expect(parseVerdict(`VERDICT: ${verdict}\n${body}`)).toEqual({ verdict, advice: body.trim() });
+    expect(parseVerdict(`Note.\n${body}\nVERDICT: ${verdict}`).verdict).toBe("unclear");
   }));
 });
