@@ -247,5 +247,7 @@ describe("fuzz: untrusted shapes", () => {
     expect(parseVerdict(`VERDICT: ${verdict}\n${body}`)).toEqual({ verdict, advice: body.trim() });
     expect(parseVerdict(`Note.\n${body}\nVERDICT: ${verdict}`).verdict).toBe(verdict);
     expect(parseVerdict(`Note.\n${body}\nVERDICT: ${verdict}\nNote.`).verdict).toBe("unclear");
+    const other = verdict === "approve" ? "revise" : "approve";
+    expect(parseVerdict(`${body}\nVERDICT: ${other}\n${body}\nVERDICT: ${verdict}`).verdict).toBe("unclear");
   }));
 });

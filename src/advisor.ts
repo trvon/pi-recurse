@@ -33,14 +33,15 @@ const verdictOf = (line: string): Verdict => {
 
 /**
  * Split the verdict line off the reply. It should be the last line; the first is accepted too, as
- * some models lead with it. No exact verdict line, or two that disagree, is "unclear".
+ * some models lead with it. Neither being an exact verdict, or any two lines that disagree, is "unclear".
  */
 export function parseVerdict(reply: string): { verdict: Verdict; advice: string } {
   const text = reply.trim();
   const lines = text.split("\n");
   const first = verdictOf(lines[0] ?? "");
   const last = verdictOf(lines.at(-1) ?? "");
-  if (first !== "unclear" && last !== "unclear" && first !== last) return { verdict: "unclear", advice: text };
+  const verdicts = new Set(lines.map(verdictOf).filter((v) => v !== "unclear"));
+  if (verdicts.size > 1) return { verdict: "unclear", advice: text };
   if (last !== "unclear") lines.pop();
   if (first !== "unclear") lines.shift();
   return { verdict: last === "unclear" ? first : last, advice: lines.join("\n").trim() };
