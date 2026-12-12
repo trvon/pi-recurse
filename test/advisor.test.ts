@@ -54,7 +54,7 @@ describe("parseVerdict", () => {
     ["VERDICT: approve\nfine\nVERDICT: approve", "approve", "fine"],
   ])("reads %j", (text, verdict, advice) => expect(parseVerdict(text)).toEqual({ verdict, advice }));
 
-  it.each(["VERDICT: approve or revise", "VERDICT: do not approve", "VERDICT: approved?", "I approve", "Looks good.\nVERDICT: approve\nBut see above.", "VERDICT: approve\nNo, wrong.\nVERDICT: revise", ""])("never reads %j as a verdict", (text) => {
+  it.each(["VERDICT: approve or revise", "VERDICT: do not approve", "VERDICT: approved?", "I approve", "Looks good.\nVERDICT: approve\nBut see above.", "VERDICT: approve\nNo, wrong.\nVERDICT: revise", "VERDICT: approve\nVERDICT: revise\nVERDICT: approve", "1. wrong file\nVERDICT: revise\nOn reflection, fine.\nVERDICT: approve", ""])("never reads %j as a verdict", (text) => {
     expect(parseVerdict(text)).toEqual({ verdict: "unclear", advice: text.trim() });
   });
 });
