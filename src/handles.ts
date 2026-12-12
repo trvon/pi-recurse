@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { isAbsolute, join, matchesGlob, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, matchesGlob, parse, relative, resolve, sep } from "node:path";
 
 export interface LoadedFile {
   path: string;
@@ -63,20 +63,38 @@ async function splitPattern(abs: string): Promise<{ base: string; rest: string }
   return { base, rest: segments.join("/") };
 }
 
-/** A test for paths relative to `root` against exclude patterns. Directories are excluded as a whole. */
-function excluder(root: string, patterns: string[]): (path: string, directory: boolean) => boolean {
+const outside = (path: string) => isAbsolute(path) || path.split(sep)[0] === "..";
+
+/**
+ * A test for absolute paths at or below `base` against exclude patterns, which are relative to
+ * `cwd` even when `base` is outside it. Directories are excluded as a whole.
+ */
+function excluder(cwd: string, base: string, patterns: string[]): (absolute: string, directory: boolean) => boolean {
   // Globs do not let "**" cross names with a leading dot. An exclude should, so hide those dots.
-  const hide = (path: string) => path.replace(/(^|[/{,])\.(?=[^/.])/g, "$1\uE000");
-  const start = root.endsWith(sep) ? root : root + sep;
-  const globs = patterns.map((pattern) => {
-    const absolute = pattern.startsWith(start);
-    const glob = (absolute ? pattern.slice(start.length) : pattern).split(sep).join("/").replace(/\/+$/, "");
+  const hide = (path: string) => path.split(sep).join("/").replace(/(^|[/{,])\.(?=[^/.])/g, "$1\uE000");
+  // "**" does not cross ".." either, so any-depth patterns see paths from the nearest directory holding both.
+  let shared = cwd;
+  let up = "";
+  while (outside(relative(shared, base)) && dirname(shared) !== shared) {
+    shared = dirname(shared);
+    up += "../";
+  }
+  const anyDepth: string[] = [];
+  const fromCwd: string[] = [];
+  for (const pattern of patterns) {
+    const glob = pattern.split(sep).join("/").replace(/\/+$/, "");
+    if (isAbsolute(pattern)) fromCwd.push(hide(relative(cwd, pattern) || "**"));
+    else if (glob.startsWith("**/")) anyDepth.push(hide(glob));
     // like .gitignore, a bare name or extension applies at any depth
-    return hide(absolute || glob.includes("/") ? glob.replace(/^\.\//, "") : `**/${glob}`);
-  });
-  return (path, directory) => {
-    const p = hide(path);
-    return globs.some((g) => matchesGlob(p, g) || matchesGlob(p, `${g}/**`) || (directory && g.endsWith("/**") && matchesGlob(p, g.slice(0, -3))));
+    else if (!glob.includes("/") && glob !== "..") anyDepth.push(hide(`**/${glob}`));
+    else fromCwd.push(hide(glob.replace(/^(\.\/)+/, "")), hide(relative(cwd, resolve(cwd, glob)) || "**"));
+  }
+  return (absolute, directory) => {
+    const covers = (path: string) => (glob: string) =>
+      matchesGlob(path, glob) || matchesGlob(path, `${glob}/**`) || (directory && glob.endsWith("/**") && matchesGlob(path, glob.slice(0, -3)));
+    const path = hide(relative(shared, absolute));
+    // a path inside cwd can be reached from above, so try both ways of writing it
+    return anyDepth.some(covers(path)) || fromCwd.some(covers(up + path)) || (up !== "" && fromCwd.some(covers(hide(relative(cwd, absolute)))));
   };
 }
 
@@ -249,15 +267,13 @@ export class HandleStore {
       const abs = isAbsolute(pattern) ? pattern : resolve(options.cwd, pattern);
       const st = await stat(abs).catch(() => undefined);
       if (st?.isFile()) {
-        paths.add(abs);
+        if (excluder(options.cwd, abs, options.exclude ?? [])(abs, false)) unmatched.push(pattern);
+        else paths.add(abs);
         continue;
       }
       const { base, rest } = await splitPattern(abs);
-      const below = relative(options.cwd, base);
-      const root = isAbsolute(below) || below.split(sep)[0] === ".." ? base : options.cwd;
-      const test = excluder(root, options.exclude ?? []);
       let found = false;
-      for await (const path of walk(base, rest, (p, directory) => test(relative(root, p).split(sep).join("/"), directory))) {
+      for await (const path of walk(base, rest, excluder(options.cwd, base, options.exclude ?? []))) {
         found = true;
         paths.add(path);
         if (paths.size > options.maxFiles) break;

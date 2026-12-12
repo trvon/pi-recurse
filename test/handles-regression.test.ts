@@ -103,6 +103,36 @@ describe("loading directories", () => {
   it("applies excludes to directories outside the working directory", async () => {
     const load = await tree("cwd/x.ts", "other/a.ts", "other/node_modules/i.js", "other/gen/g.ts");
     const cwd = join(roots.at(-1) ?? "", "cwd");
-    expect(await load(["../other"], ["**/gen/**"], cwd)).toEqual(["../other/a.ts"]);
+    const gen = join(roots.at(-1) ?? "", "other", "gen");
+    for (const exclude of ["**/gen/**", "gen", "g.*", "../other/gen/**", "../other/gen", "../*/gen/", "../cwd/../other/gen", gen, join(gen, "**")]) {
+      expect(await load(["../other"], [exclude], cwd)).toEqual(["../other/a.ts"]);
+      expect(await load(["../other/a.ts", "../other/gen/g.ts"], [exclude], cwd)).toEqual(["../other/a.ts"]);
+    }
+    // relative to the working directory, not to the directory being loaded
+    for (const exclude of ["gen/**", "other/gen", "./gen/g.ts"]) expect(await load(["../other"], [exclude], cwd)).toEqual(["../other/a.ts", "../other/gen/g.ts"]);
+  });
+
+  it("applies excludes inside the working directory when loading a directory above it", async () => {
+    const load = await tree("[cwd]/gen/g.ts", "[cwd]/x.ts", "other/gen/g.ts");
+    const root = roots.at(-1) ?? "";
+    const cwd = join(root, "[cwd]");
+    const other = "../other/gen/g.ts";
+    for (const exclude of ["gen/**", "./gen", "./**/gen", join(cwd, "gen")]) expect(await load([".."], [exclude], cwd)).toEqual(["x.ts", other]);
+    for (const exclude of ["gen", "../*/gen"]) expect(await load([".."], [exclude], cwd)).toEqual(["x.ts"]);
+    expect(await load([".."], [cwd], cwd)).toEqual([other]);
+  });
+
+  it("applies excludes to files named directly, and reports them as unmatched", async () => {
+    const load = await tree("src/a.ts", "src/b.ts");
+    for (const exclude of ["src/a.ts", "a.ts", "src/a.*", "**/a.ts"]) {
+      expect(await load(["src/a.ts", "src/b.ts"], [exclude])).toEqual(["src/b.ts"]);
+      expect(await load(["src", "src/a.ts"], [exclude])).toEqual(["src/b.ts"]);
+    }
+    // a bare name covers every directory on the way to the file, inside the working directory or out
+    const beside = join(roots.at(-1) ?? "", "other");
+    for (const pattern of ["../src", "../src/a.ts"]) await expect(load([pattern], ["src"], beside)).rejects.toThrow(/no files match/);
+    await expect(load(["src/a.ts"], ["src"])).rejects.toThrow(/no files match src\/a\.ts/);
+    const summary = await new HandleStore().loadFiles(["src/a.ts", "src/b.ts"], { cwd: roots.at(-1) ?? "", maxBytes: 1e6, maxFiles: 100, exclude: ["a.ts"] });
+    expect(summary.unmatched).toEqual(["src/a.ts"]);
   });
 });
