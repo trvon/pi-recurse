@@ -76,7 +76,7 @@ jobs:
 
       - run: npm ci
 
-      - run: npm install --no-save --no-audit @earendil-works/pi-coding-agent@1.4.0
+      - run: npm install --no-save --no-audit @earendil-works/pi-coding-agent@1.4.0 @earendil-works/pi-ai@1.4.0
 
       - run: npm run typecheck
 

@@ -59,6 +59,13 @@ describe("configuration edge cases", () => {
     });
   });
 
+  it("rejects timeouts setTimeout cannot hold, and keys inherited from Object", () => {
+    const r = resolveConfig([{ source: "p", data: { childTimeoutMs: 2 ** 31, toString: 5 } }]);
+    expect(r.config).toEqual(DEFAULTS);
+    expect(r.warnings).toEqual(["p: childTimeoutMs must be an integer from 1000 to 2147483647; ignored", 'p: unknown key "toString"; ignored']);
+    expect(resolveConfig([{ source: "p", data: { childTimeoutMs: 2 ** 31 - 1 } }]).warnings).toEqual([]);
+  });
+
   it("validates the steering switch without changing it on invalid input", () => {
     expect(resolveConfig([{ source: "p", data: { steer: false } }]).config.steer).toBe(false);
     const invalid = resolveConfig([{ source: "p", data: { steer: "no" } }]);

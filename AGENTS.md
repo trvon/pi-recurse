@@ -21,11 +21,13 @@ src/child.ts     rlm_query sub-agent: in-process SDK session with codemode and t
 
 ## Rules
 
-- Tools default to `exposure: "codemode"` and return `structuredContent` matching their `outputSchema`; keep both in sync.
+- Tools default to `exposure: "codemode"` and return `structuredContent` matching their `outputSchema`; keep both in sync. Without an `outputSchema`, scripts get the summary text instead of the value; `test/integration.test.ts` checks this in a real session.
 - Never return a whole handle by default: peeks are capped, and sub-query prompts are bounded by `maxPromptChars`.
 - `rlm_query` children share the parent's handle store and worker (budget, concurrency); `runChild` is injected into `registerTools` so tests never start real sessions.
 - Background jobs belong to one session's `JobStore`: the root store is disposed on `session_shutdown`, a child's when `runChild` returns. Never let a job outlive its session.
-- Children stay read-only (`CHILD_EXCLUDED_TOOLS`) and load no extensions, skills or context files besides codemode and pi-recurse.
+- `src/handles.ts` walks directories itself: excludes of Node's `glob` fail when the root has glob characters or the pattern is absolute.
+- Reminders from `agent_before_settle` reset on `before_agent_start`, never `agent_start`: the continuation they request fires `agent_start` too.
+- Children stay read-only (`CHILD_EXCLUDED_TOOLS`) and load no extensions, skills or context files besides codemode and pi-recurse. `shareProviders` gives them the parent's extension-registered model providers.
 - Model calls go through `ctx.modelRegistry` only; no direct HTTP clients or API keys in this package.
 - Keep `scripts/package-smoke.mjs` working with both npm <= 11 (array) and npm 12 (object) `npm pack --json` output.
 

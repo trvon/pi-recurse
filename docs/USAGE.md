@@ -30,7 +30,7 @@ A batch accepts at most 256 queries. Split larger file lists into batches. Worke
 
 ## Search before querying
 
-Find candidate files with `rlm_peek({ handle, pattern, files_only: true })`. Send only those files or selected ranges to `llm_query`. Path-only searches stop at the first matching line in each file.
+Find candidate files with `rlm_peek({ handle, pattern, files_only: true })`. Send only those files or selected ranges to `llm_query`. Path-only searches stop at the first matching line in each file. To read around a match, pass its file and line back: `rlm_peek({ handle, file: m.file, lines: { start: m.line, count: 20 } })`.
 
 Ask the worker to quote evidence. Check the quotes against the input with `rlm_peek` before relying on an answer.
 
@@ -99,10 +99,10 @@ Worker answers can stay in codemode `store`/`load`; for searchable aggregates ex
 - `childConcurrency` limits child sessions per depth (default `1`). Separate depth pools allow parents to await descendants without deadlock.
 - `childMaxTurns` limits assistant turns in each child (default `8`).
 - `maxDepth` limits recursion. A child at that depth has no `rlm_query` tool.
-- Children load no other extensions, skills, context files or session file. They have no `bash`, `edit` or `write`. They are read-only, not a filesystem sandbox.
+- Children load no other extensions, skills, context files or session file. They do get model providers registered by the parent's extensions. They have no `bash`, `edit` or `write`. They are read-only, not a filesystem sandbox.
 - `childTimeoutMs` starts when a child acquires its slot, before SDK initialization. Cancellation, turn limits and timeouts reject rather than return a partial answer. Late-created sessions are disposed too.
 - `workerMaxTokens` caps output including reasoning (default `512`); per-call `max_tokens` wins. `workerThinking` defaults to `off` and `workerTemperature` to `0`. Pi maps reasoning controls where the selected model/provider supports them. Inspect `stop_reason`, `truncated`, `empty`, usage and `duration_ms` on both single and batch results. Empty length-limited results include `error`. Partial answers are still truncated, not complete. No automatic retries.
-- Give only one context selector: `file`, `lines`, `chars`, or `text`. `text` cannot be combined with `handle`. File suffixes must be unique; use exact paths for duplicate basenames.
+- `file` can be narrowed by `lines` or `chars`, which then count within the file. `lines` and `chars` exclude each other, and `text` excludes every other selector and `handle`. File suffixes must be unique; use exact paths for duplicate basenames.
 - `max_chars` clips file/range peeks, not regex match/context strings. A long matching line can produce a large result. JavaScript regexes run synchronously; avoid patterns with excessive backtracking.
 
 ## Worker choice

@@ -120,6 +120,9 @@ const INTEGERS = {
   childTimeoutMs: 1000,
 } as const satisfies Partial<Record<keyof RecurseConfigFile, number>>;
 
+/** setTimeout fires at once for longer delays. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
 export function parseModelSpec(spec: string | undefined | null): { provider: string; model: string } | undefined {
   if (!spec) return undefined;
   const slash = spec.indexOf("/");
@@ -151,10 +154,11 @@ export function resolveConfig(layers: { source: string; data: unknown }[]): Load
     const bad = (key: string, why: string) => warnings.push(`${source}: ${key} ${why}; ignored`);
     for (const key of Object.keys(raw)) {
       const value = raw[key];
-      if (key in INTEGERS) {
+      if (Object.hasOwn(INTEGERS, key)) {
         const min = INTEGERS[key as keyof typeof INTEGERS];
-        if (typeof value === "number" && Number.isInteger(value) && value >= min) config[key as keyof typeof INTEGERS] = value;
-        else bad(key, `must be an integer >= ${min}`);
+        const max = key === "childTimeoutMs" ? MAX_TIMEOUT_MS : Number.MAX_SAFE_INTEGER;
+        if (typeof value === "number" && Number.isInteger(value) && value >= min && value <= max) config[key as keyof typeof INTEGERS] = value;
+        else bad(key, key === "childTimeoutMs" ? `must be an integer from ${min} to ${max}` : `must be an integer >= ${min}`);
       } else if (key === "worker" || key === "childModel") {
         const target = key === "worker" ? "worker" : "child";
         if (value === null) config[target] = undefined;

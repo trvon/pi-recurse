@@ -63,7 +63,9 @@ function setup(env: RecurseConfigFile = { worker: "llamacpp/flint" }, depth = 0,
     if (!t) throw new Error(`no tool ${name}`);
     // pi runs prepareArguments before schema validation
     const result = await t.execute("id", t.prepareArguments ? t.prepareArguments(params) : params, undefined, (u) => updates.push(u.details), ctx);
-    if (t.outputSchema) expect(Check(t.outputSchema, result.structuredContent)).toBe(true);
+    // without a schema, codemode scripts get the summary text instead of the value
+    if (!t.outputSchema) throw new Error(`${name} has no outputSchema`);
+    expect(Check(t.outputSchema, result.structuredContent)).toBe(true);
     return result;
   };
   return { tools, call, prompts, store, children, updates };
@@ -91,7 +93,7 @@ describe("registered tools", () => {
     await expect(call("rlm_peek", { pattern: "input", lines: { start: 1, count: 1 } })).rejects.toThrow(/only one/);
     await expect(call("rlm_peek", { files_only: true })).rejects.toThrow(/requires pattern/);
     await expect(call("llm_query", { prompt: "q", text: "", handle })).rejects.toThrow(/text cannot/);
-    await expect(call("llm_query", { prompt: "q", file: "f", chars: { start: 0, end: 2 } })).rejects.toThrow(/only one/);
+    await expect(call("llm_query", { prompt: "q", lines: { start: 1, count: 1 }, chars: { start: 0, end: 2 } })).rejects.toThrow(/only one/);
     await expect(call("rlm_query", { task: "q", text: "x", lines: { start: 1, count: 1 } })).rejects.toThrow(/only one/);
   });
 
@@ -249,6 +251,29 @@ describe("registered tools", () => {
     const noHandle = setup();
     await noHandle.call("rlm_query", { task: "q" });
     expect(noHandle.children[0]?.handles).toEqual([]);
+  });
+
+  it("reads lines and chars within the file when both are given, matching grep's line numbers", async () => {
+    const { call, prompts, children } = setup();
+    const load = (await call("rlm_load", { paths: ["src/config.ts", "src/limiter.ts"] })).structuredContent;
+    const { matches } = (await call("rlm_peek", { handle: load, pattern: "class Limiter" })).structuredContent as { matches: { file: string; line: number; text: string }[] };
+    const { file, line, text } = matches[0] ?? { file: "", line: 0, text: "" };
+    const at = { file, lines: { start: line, count: 1 } };
+    expect((await call("rlm_peek", at)).structuredContent).toEqual({ text, chars: text.length });
+    await call("llm_query", { prompt: "q", ...at });
+    expect(prompts.at(-1)).toBe(`<context>\n${text}\n</context>\n\nq`);
+    await call("rlm_query", { task: "t", ...at });
+    expect(children[0]?.seen).toBe(text);
+    expect((await call("rlm_peek", { file, chars: { start: 0, end: 7 } })).structuredContent).toEqual({ text: "/** Run", chars: 7 });
+    await expect(call("rlm_peek", { lines: { start: 1, count: 1 }, chars: { start: 0, end: 1 } })).rejects.toThrow(/only one of/);
+  });
+
+  it("reports patterns that matched nothing", async () => {
+    const { call } = setup();
+    const r = await call("rlm_load", { paths: ["src/limiter.ts", "scr/*.ts"] });
+    expect(r.structuredContent).toMatchObject({ files: 1, unmatched: ["scr/*.ts"] });
+    expect(r.content[0]?.text).toContain("no files match scr/*.ts");
+    await expect(call("rlm_load", { paths: ["scr"] })).rejects.toThrow(/no files match scr/);
   });
 
   it("rlm_query accepts prompt or question as aliases for task", async () => {

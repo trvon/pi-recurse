@@ -1,4 +1,4 @@
-import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { RecurseConfig } from "./config.js";
 import type { HandleStore } from "./handles.js";
 import { JobStore } from "./jobs.js";
@@ -25,6 +25,8 @@ export interface ChildRequest {
   /** Depth of the child: 1 for a child of the top-level session. */
   depth: number;
   model: unknown;
+  /** The parent's registry, for the providers its extensions added. */
+  modelRegistry?: ModelRegistry;
   signal?: AbortSignal;
 }
 
@@ -45,9 +47,20 @@ export function childPrompt(req: Pick<ChildRequest, "task" | "handles">): string
   return `${req.handles.length ? `Input:\n${lines.join("\n")}\n\n` : ""}Task: ${req.task}`;
 }
 
+/** A child loads no other extensions, so give it the model providers the parent's extensions registered. */
+export function shareProviders(pi: Pick<ExtensionAPI, "registerProvider">, registry: ModelRegistry): void {
+  for (const name of new Set(registry.getAll().map((m) => m.provider))) {
+    const native = registry.getRegisteredNativeProvider(name);
+    const config = registry.getRegisteredProviderConfig(name);
+    if (native) pi.registerProvider(native);
+    if (config) pi.registerProvider(name, config);
+  }
+}
+
 /** Run one bounded, read-only session; the deadline also covers SDK/resource initialization. */
 export async function runChild(req: ChildRequest, deps: ChildDeps): Promise<ChildResult> {
   req.signal?.throwIfAborted();
+  const { modelRegistry } = req;
   let session: AgentSession | undefined;
   let stopped: Error | undefined;
   let stop = (_message: string) => {};
@@ -74,7 +87,11 @@ export async function runChild(req: ChildRequest, deps: ChildDeps): Promise<Chil
       agentDir: sdk.getAgentDir(),
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       systemPrompt: CHILD_SYSTEM_PROMPT,
-      extensionFactories: [sdk.createCodemodeExtension({ mode: "on" }), (pi: ExtensionAPI) => deps.register(pi, req.depth, req.store, jobs)],
+      extensionFactories: [
+        sdk.createCodemodeExtension({ mode: "on" }),
+        ...(modelRegistry ? [(pi: ExtensionAPI) => shareProviders(pi, modelRegistry)] : []),
+        (pi: ExtensionAPI) => deps.register(pi, req.depth, req.store, jobs),
+      ],
     });
     await resourceLoader.reload();
     if (stopped) throw stopped;
@@ -99,8 +116,13 @@ export async function runChild(req: ChildRequest, deps: ChildDeps): Promise<Chil
     if (stopped) throw stopped;
     await session.prompt(childPrompt(req));
     if (stopped) throw stopped;
+    // prompt() resolves even when the model failed, leaving any partial text as the last message.
+    const last = session.messages.slice().reverse().find((m) => m.role === "assistant");
+    if (last?.role !== "assistant") throw new Error("child finished without an answer");
+    if (last.stopReason === "error" || last.stopReason === "aborted") throw new Error(`child failed: ${last.errorMessage ?? last.stopReason}`);
+    if (last.stopReason === "length") throw new Error("child answer was cut off at the model's token limit");
     const answer = session.getLastAssistantText()?.trim();
-    if (!answer) throw new Error("child finished without an answer (timeout or error)");
+    if (!answer) throw new Error("child finished without an answer");
     return { answer, depth: req.depth };
   };
   try {
