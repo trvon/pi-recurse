@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.3](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.2...pi-recurse-v0.1.3) (2026-12-12)
+
+
+### Features
+
+* have a stronger model review work before the agent finishes ([a29f46e](https://github.com/trvon/pi-recurse/commit/a29f46eec0c7c5f62460b29dce288952c66fae5e))
+* have a stronger model review work before the agent finishes ([6236f0d](https://github.com/trvon/pi-recurse/commit/6236f0d5470bfbde2560c8f7796fd9a428f5e36a))
+
+
+### Bug Fixes
+
+* apply default and user excludes when loading directories and globs ([533077e](https://github.com/trvon/pi-recurse/commit/533077e7cefe7f3fcb8322bd6499684e4d0112d5))
+* give child sessions the model providers registered by the parent's extensions ([533077e](https://github.com/trvon/pi-recurse/commit/533077e7cefe7f3fcb8322bd6499684e4d0112d5))
+* read lines and chars within the file when file is given, and keep match context inside it ([533077e](https://github.com/trvon/pi-recurse/commit/533077e7cefe7f3fcb8322bd6499684e4d0112d5))
+* reject partial text from a failed or cut-off child reply ([533077e](https://github.com/trvon/pi-recurse/commit/533077e7cefe7f3fcb8322bd6499684e4d0112d5))
+* remind about uncollected background jobs once per prompt instead of forever ([533077e](https://github.com/trvon/pi-recurse/commit/533077e7cefe7f3fcb8322bd6499684e4d0112d5))
+* report patterns that match no file, and reject timeouts setTimeout cannot hold ([533077e](https://github.com/trvon/pi-recurse/commit/533077e7cefe7f3fcb8322bd6499684e4d0112d5))
+* stop the endless job reminder and repair excludes and child sessions ([533077e](https://github.com/trvon/pi-recurse/commit/533077e7cefe7f3fcb8322bd6499684e4d0112d5))
+
 ## [0.1.2](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.1...pi-recurse-v0.1.2) (2026-11-14)
 
 
