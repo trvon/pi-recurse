@@ -75,8 +75,6 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
   const reach = config.exposure === "direct" ? "direct" : "codemode";
   const gate = reach === "direct" ? "rlm_load" : "codemode";
   let run: ReviewTracker | undefined;
-  // `--tools` and similar allowlists can leave out any of our tools; never point the model at a missing one.
-  const available = (tool: string) => pi.getAllTools().some((t) => t.name === tool);
 
   pi.on("before_agent_start", (event, ctx) => {
     run = undefined;
@@ -86,6 +84,10 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
       options.promptGuidelines ??= [];
       if (!options.promptGuidelines.includes(text)) options.promptGuidelines.push(text);
     };
+    // `--tools` can leave out any of our tools, and a tool the model calls directly can be switched off.
+    // Never point the model at one it cannot use.
+    const available = (tool: string) =>
+      reach === "direct" ? options.selectedTools?.includes(tool) : pi.getAllTools().some((t) => t.name === tool);
     if (available("rlm_load")) add(steeringGuideline(reach));
     const { provider, id } = ctx?.model ?? {};
     // A session already running on the advisor's model would only be reviewing itself.
