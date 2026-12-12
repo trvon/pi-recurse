@@ -61,16 +61,16 @@
     "lint:fix": "biome check --fix src/ test/"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.4.15",
-    "@earendil-works/pi-coding-agent": "^1.4.0",
-    "@types/node": "^26.6.6",
-    "@vitest/coverage-v8": "^5.0.5",
-    "typebox": "^1.4.3",
+    "@biomejs/biome": "^2.6.10",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@types/node": "^26.6.12",
+    "@vitest/coverage-v8": "^5.1.2",
+    "typebox": "^1.4.9",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   },
   "overrides": {
-    "minimatch": "^11.0.1",
+    "minimatch": "^11.0.12",
     "postcss": "^8.5.29",
     "undici": "^8.12.3"
   }
