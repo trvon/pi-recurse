@@ -62,7 +62,8 @@ describe("automatic review in a real session", () => {
   it("sends unreviewed work back once, then accepts the approved answer", async () => {
     const s = await start([WORK, say("draft"), ADVISE, say("final")], ["VERDICT: approve"]);
     await s.session.prompt("question");
-    expect(s.reminders()).toEqual([expect.stringContaining("tools.rlm_advise")]);
+    expect(s.reminders()).toEqual([expect.stringMatching(/tools\.rlm_advise[\s\S]*verdict is not "approve"/)]);
+    expect(s.session.messages.flatMap((m) => (m.role === "custom" && m.customType === "pi-recurse-review" ? [m.display] : []))).toEqual([false]);
     expect(s.reviews).toHaveLength(1);
     expect(s.reviews[0]).toContain("const a = 1;");
     expect(s.session.getLastAssistantText()).toBe("final");

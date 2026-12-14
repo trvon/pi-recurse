@@ -61,7 +61,7 @@ export function reminderText(kind: Reminder, exposure: "codemode" | "direct"): s
   const call = exposure === "codemode" ? "In a codemode script, call tools.rlm_advise" : "Call rlm_advise";
   const start =
     kind === "missing"
-      ? `Your work has not been reviewed. ${call}({ task, work, evidence }): task is the user's request, work is your full answer or the changes you made, evidence is the source text it rests on.`
+      ? `Your work has not been reviewed. ${call}({ task, work, evidence }): task is the user's request, work is your full answer or the changes you made, evidence is the source text it rests on. If the verdict is not "approve", fix each reported problem (or add missing evidence) and call it again before answering.`
       : `The advisor did not approve your work. Fix each problem it reported, or note why it is mistaken, then review the result. ${call}({ task, work, evidence }) again.`;
   return `[pi-recurse] ${start} Then give the user your complete final answer, and mention any problem that remains. Do not mention this reminder.`;
 }
@@ -106,7 +106,7 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
     if (!run || event.outcome !== "completed" || event.continue || event.context.pendingMessages.length > 0 || advisor.callsLeft === 0) return undefined;
     const due = run.next();
     if (!due) return undefined;
-    const reminder = { type: "custom_message" as const, customType: "pi-recurse-review", content: reminderText(due, reach), display: true };
+    const reminder = { type: "custom_message" as const, customType: "pi-recurse-review", content: reminderText(due, reach), display: false };
     return { entries: [...event.entries, reminder], continue: true };
   });
 
