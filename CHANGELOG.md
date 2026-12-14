@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.3...pi-recurse-v0.1.4) (2026-12-14)
+
+
+### Bug Fixes
+
+* hide review reminder and instruct re-review on revise ([45e8474](https://github.com/trvon/pi-recurse/commit/45e8474d52463fc107d294f82d5307df490858cf))
+* hide review reminder and instruct re-review on revise ([5c22344](https://github.com/trvon/pi-recurse/commit/5c223449454da41b7e1e2fd3387a80891131c55f))
+
 ## [0.1.3](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.2...pi-recurse-v0.1.3) (2026-12-12)
 
 
