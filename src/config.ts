@@ -52,8 +52,8 @@ export interface RecurseConfig {
   advisorThinking: ThinkingLevel;
   /** Output budget per review, including reasoning tokens. */
   advisorMaxTokens: number;
-  /** Total rlm_advise calls allowed per process. */
-  advisorMaxCalls: number;
+  /** Optional review cap per process; unset means unlimited. */
+  advisorMaxCalls: number | undefined;
   /** Largest prompt (task + work + evidence) sent to the advisor, in characters. */
   advisorMaxPromptChars: number;
   /** Point the model at the RLM tools for large inputs, and at the advisor when there is one. */
@@ -83,7 +83,7 @@ export interface RecurseConfigFile {
   advisor?: string | null;
   advisorThinking?: ThinkingLevel;
   advisorMaxTokens?: number;
-  advisorMaxCalls?: number;
+  advisorMaxCalls?: number | null;
   advisorMaxPromptChars?: number;
   steer?: boolean;
 }
@@ -119,7 +119,7 @@ export const DEFAULTS: RecurseConfig = {
   advisor: undefined,
   advisorThinking: "medium",
   advisorMaxTokens: 8192,
-  advisorMaxCalls: 20,
+  advisorMaxCalls: undefined,
   advisorMaxPromptChars: 200_000,
   steer: true,
 };
@@ -133,7 +133,6 @@ const INTEGERS = {
   childConcurrency: 1,
   childMaxTurns: 1,
   advisorMaxTokens: 1,
-  advisorMaxCalls: 1,
   advisorMaxPromptChars: 1000,
   maxCalls: 1,
   maxPromptChars: 1000,
@@ -191,6 +190,10 @@ export function resolveConfig(layers: { source: string; data: unknown }[]): Load
         if (value === null) config.advisor = undefined;
         else if (typeof value === "string" && parseModelSpec(value)) config.advisor = parseModelSpec(value);
         else bad(key, 'must look like "provider/model" (or null for no advisor)');
+      } else if (key === "advisorMaxCalls") {
+        if (value === null) config.advisorMaxCalls = undefined;
+        else if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= Number.MAX_SAFE_INTEGER) config.advisorMaxCalls = value;
+        else bad(key, "must be an integer >= 1 (or null for no limit)");
       } else if (key === "exposure") {
         if (value === "codemode" || value === "direct") config.exposure = value;
         else bad(key, 'must be "codemode" or "direct"');
@@ -264,7 +267,7 @@ export function describeConfig(config: RecurseConfig): RecurseConfigFile {
     advisor: spec(config.advisor),
     advisorThinking: config.advisorThinking,
     advisorMaxTokens: config.advisorMaxTokens,
-    advisorMaxCalls: config.advisorMaxCalls,
+    advisorMaxCalls: config.advisorMaxCalls ?? null,
     advisorMaxPromptChars: config.advisorMaxPromptChars,
     steer: config.steer,
   };

@@ -503,7 +503,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       exposure,
       executionMode: "parallel",
       description:
-        "Have a stronger model review your work before you rely on it. It sees only what you pass: the task, the work, and the evidence. Returns a verdict (approve, revise, or unclear when it gave none) and its advice. Calls are limited.",
+        "Have a stronger model review your work before you rely on it. It sees only what you pass: the task, the work, and the evidence. Returns a verdict (approve, revise, or unclear when it gave none) and its advice.",
       parameters: AdviseParams,
       prepareArguments: ((args: unknown) => {
         const a = args as { evidence?: unknown };
@@ -513,7 +513,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
         verdict: Type.Union([Type.Literal("approve"), Type.Literal("revise"), Type.Literal("unclear")]),
         advice: Type.String(),
         model: Type.String(),
-        calls_left: Type.Number(),
+        calls_left: Type.Optional(Type.Number()),
       }),
       async execute(_id, p, signal, _onUpdate, ctx) {
         const evidence = (p.evidence ?? []).map((e) => {
@@ -522,7 +522,10 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
           return { label: `${e.file} (pasted)`, text: selectText(store, { ...e, file: undefined }).text };
         });
         const r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
-        return ok({ verdict: r.verdict, advice: r.advice, model: r.model, calls_left: advisor.callsLeft }, `verdict: ${r.verdict}\n${r.advice}`);
+        return ok(
+          { verdict: r.verdict, advice: r.advice, model: r.model, ...(advisor.callsLeft !== undefined ? { calls_left: advisor.callsLeft } : {}) },
+          `verdict: ${r.verdict}\n${r.advice}`,
+        );
       },
     });
   }

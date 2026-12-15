@@ -61,23 +61,26 @@ export function advicePrompt(req: AdviceRequest): string {
  */
 export class Advisor {
   private readonly worker: Worker;
+  private readonly capped: boolean;
 
   constructor(config: RecurseConfig & { advisor: NonNullable<RecurseConfig["advisor"]> }) {
+    this.capped = config.advisorMaxCalls !== undefined;
     this.worker = new Worker(
       {
         ...config,
         worker: config.advisor,
         workerThinking: config.advisorThinking,
         workerMaxTokens: config.advisorMaxTokens,
-        maxCalls: config.advisorMaxCalls,
+        maxCalls: config.advisorMaxCalls ?? Number.POSITIVE_INFINITY,
         maxPromptChars: config.advisorMaxPromptChars,
       },
       { tool: "rlm_advise", budgetKey: "advisorMaxCalls", temperature: undefined },
     );
   }
 
-  get callsLeft(): number {
-    return this.worker.callsLeft;
+  /** Remaining review calls, or undefined when advisorMaxCalls is unset. */
+  get callsLeft(): number | undefined {
+    return this.capped ? this.worker.callsLeft : undefined;
   }
 
   async review(runtime: ModelRuntime, req: AdviceRequest, signal?: AbortSignal): Promise<Advice> {

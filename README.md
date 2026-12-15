@@ -40,7 +40,7 @@ Tools are codemode-only by default (`exposure: "codemode"`). They return structu
 | `rlm_handles({ drop? })` | List handles or drop them to free memory. |
 | `rlm_wait({ jobs?, any?, timeout_ms? })` | Collect background jobs. Return `{ done, pending }`; each done item's `result` is what the call would have returned. Pending jobs keep running. |
 | `rlm_jobs({ cancel? })` | List background jobs without collecting them, or cancel running ones. |
-| `rlm_advise({ task, work, evidence?, focus? })` | Have the `advisor` model review work. Return `{ verdict, advice, model, calls_left }`; `verdict` is `approve`, `revise` or `unclear`. Only in the top-level session, and only when `advisor` is set. The model is told to use it; see [Advisor](docs/USAGE.md#advisor). |
+| `rlm_advise({ task, work, evidence?, focus? })` | Have the `advisor` model review work. Return `{ verdict, advice, model, calls_left? }`; `verdict` is `approve`, `revise` or `unclear`. Only in the top-level session, and only when `advisor` is set. The model is told to use it; see [Advisor](docs/USAGE.md#advisor). |
 
 `llm_query`, `llm_query_batched` and `rlm_query` take `background: true` to return `{ job }` at once. The model can keep working (read files, search, plan) while a slow worker runs, then collect the answers with `rlm_wait`. Jobs end with their session; before the agent finishes, pi-recurse reminds it once of jobs it has not collected.
 
@@ -88,7 +88,7 @@ Every key is optional.
 | `advisor` | none | Stronger model for `rlm_advise`, as `"provider/model"`. Unset or `null`: no `rlm_advise` tool. |
 | `advisorThinking` | `"medium"` | Advisor reasoning: `off`, `minimal`, `low`, `medium`, `high`. |
 | `advisorMaxTokens` | `8192` | Output-token cap per review, including reasoning. A review cut off here is an error. |
-| `advisorMaxCalls` | `20` | Review budget per Pi process, separate from `maxCalls`. |
+| `advisorMaxCalls` | unlimited (`null`) | Optional review cap per Pi process, separate from `maxCalls`. |
 | `advisorMaxPromptChars` | `200000` | Maximum review length: task, work and evidence. |
 
 Model selection order:
