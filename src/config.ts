@@ -24,8 +24,8 @@ export interface RecurseConfig {
   workerThinking: ThinkingLevel;
   /** Sampling temperature for extraction workers. */
   workerTemperature: number;
-  /** Total llm_query calls allowed per process, as a runaway guard. */
-  maxCalls: number;
+  /** Optional llm_query cap per process; unset means unlimited. */
+  maxCalls: number | undefined;
   /** Largest prompt (context + question) sent in one sub-query, in characters. */
   maxPromptChars: number;
   /** Largest total size one rlm_load may read, in bytes. */
@@ -69,7 +69,7 @@ export interface RecurseConfigFile {
   workerMaxTokens?: number;
   workerThinking?: ThinkingLevel;
   workerTemperature?: number;
-  maxCalls?: number;
+  maxCalls?: number | null;
   maxPromptChars?: number;
   maxLoadBytes?: number;
   maxLoadFiles?: number;
@@ -105,7 +105,7 @@ export const DEFAULTS: RecurseConfig = {
   workerMaxTokens: 512,
   workerThinking: "off",
   workerTemperature: 0,
-  maxCalls: 500,
+  maxCalls: undefined,
   maxPromptChars: 200_000,
   maxLoadBytes: 64 * 1024 * 1024,
   maxLoadFiles: 5000,
@@ -134,7 +134,6 @@ const INTEGERS = {
   childMaxTurns: 1,
   advisorMaxTokens: 1,
   advisorMaxPromptChars: 1000,
-  maxCalls: 1,
   maxPromptChars: 1000,
   maxLoadBytes: 1024,
   maxLoadFiles: 1,
@@ -190,9 +189,9 @@ export function resolveConfig(layers: { source: string; data: unknown }[]): Load
         if (value === null) config.advisor = undefined;
         else if (typeof value === "string" && parseModelSpec(value)) config.advisor = parseModelSpec(value);
         else bad(key, 'must look like "provider/model" (or null for no advisor)');
-      } else if (key === "advisorMaxCalls") {
-        if (value === null) config.advisorMaxCalls = undefined;
-        else if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= Number.MAX_SAFE_INTEGER) config.advisorMaxCalls = value;
+      } else if (key === "maxCalls" || key === "advisorMaxCalls") {
+        if (value === null) config[key] = undefined;
+        else if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= Number.MAX_SAFE_INTEGER) config[key] = value;
         else bad(key, "must be an integer >= 1 (or null for no limit)");
       } else if (key === "exposure") {
         if (value === "codemode" || value === "direct") config.exposure = value;
@@ -253,7 +252,7 @@ export function describeConfig(config: RecurseConfig): RecurseConfigFile {
     workerMaxTokens: config.workerMaxTokens,
     workerThinking: config.workerThinking,
     workerTemperature: config.workerTemperature,
-    maxCalls: config.maxCalls,
+    maxCalls: config.maxCalls ?? null,
     maxPromptChars: config.maxPromptChars,
     maxLoadBytes: config.maxLoadBytes,
     maxLoadFiles: config.maxLoadFiles,

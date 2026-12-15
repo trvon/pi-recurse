@@ -18,11 +18,12 @@ export class ReviewTracker {
   private changed = false;
   private verdict: Verdict | undefined;
   private failed = false;
-  private readonly sent = new Set<Reminder>();
+  private reminded = false;
 
   record(tool: string, isError: boolean, details: unknown): void {
     if (tool === "rlm_advise") {
       this.failed = isError;
+      this.reminded = false;
       if (!isError) this.verdict = (details as { verdict?: Verdict } | undefined)?.verdict ?? "unclear";
       return;
     }
@@ -31,7 +32,10 @@ export class ReviewTracker {
     if (CHANGES_FILES.has(tool) && !isError) {
       this.changed = true;
       // an approval covers the files as they were
-      if (this.verdict === "approve") this.verdict = undefined;
+      if (this.verdict === "approve") {
+        this.verdict = undefined;
+        this.reminded = false;
+      }
     }
   }
 
@@ -47,23 +51,24 @@ export class ReviewTracker {
     return this.verdict !== undefined || this.failed || this.changed || this.calls >= REVIEW_AFTER_CALLS;
   }
 
-  /** The reminder due now, if any. Each kind is given once per run, so a run always ends. */
+  /**
+   * The reminder due now, if any. Resets whenever rlm_advise is called or approved files change,
+   * so revision loops continue until approved, while ignoring a reminder still ends the run.
+   */
   next(): Reminder | undefined {
-    if (this.verdict === "approve" || this.failed || !this.substantial()) return undefined;
-    const due: Reminder = this.verdict === undefined ? "missing" : "rejected";
-    if (this.sent.has(due)) return undefined;
-    this.sent.add(due);
-    return due;
+    if (this.verdict === "approve" || this.failed || !this.substantial() || this.reminded) return undefined;
+    this.reminded = true;
+    return this.verdict === undefined ? "missing" : "rejected";
   }
 }
 
 export function reminderText(kind: Reminder, exposure: "codemode" | "direct"): string {
   const call = exposure === "codemode" ? "In a codemode script, call tools.rlm_advise" : "Call rlm_advise";
-  const start =
+  const body =
     kind === "missing"
-      ? `Your work has not been reviewed. ${call}({ task, work, evidence }): task is the user's request, work is your full answer or the changes you made, evidence is the source text it rests on. If the verdict is not "approve", fix each reported problem (or add missing evidence) and call it again before answering.`
-      : `The advisor did not approve your work. Fix each problem it reported, or note why it is mistaken, then review the result. ${call}({ task, work, evidence }) again.`;
-  return `[pi-recurse] ${start} Then give the user your complete final answer, and mention any problem that remains. Do not mention this reminder.`;
+      ? `Your work has not been reviewed. Do not answer the user yet. ${call}({ task, work, evidence }): task is the user's request, work is your full answer or the changes you made, evidence is the source text it rests on. If the verdict is not "approve", fix each reported problem (or add missing evidence) and call it again until approved.`
+      : `The advisor did not approve your work. Do not answer the user yet. Fix every problem it reported using your tools (or gather the missing evidence), then ${call}({ task, work, evidence }) again. Keep revising until the verdict is "approve".`;
+  return `[pi-recurse] ${body} Only give the user your complete final answer once approved. Do not mention this reminder.`;
 }
 
 /**

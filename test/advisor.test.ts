@@ -77,7 +77,7 @@ describe("rlm_advise", () => {
       task: "T", work: "W", focus: "F",
       evidence: [{ handle: files, file: "limiter.ts" }, { handle: notes, lines: { start: 2, count: 2 } }, { handle: notes, chars: { start: 0, end: 3 } }, { handle: files, file: "limiter.ts", lines: { start: 2, count: 1 } }, { handle: notes }, { text: "literal" }, { file: "src/x.ts", text: "quoted" }],
     });
-    expect(r).toEqual({ verdict: "revise", advice: "Line 2 says otherwise.", model: "cloud/strong" });
+    expect(r).toEqual({ verdict: "revise", advice: "Line 2 says otherwise.", model: "cloud/strong", action: expect.stringContaining("Not approved") });
     expect(seen[0]).toMatchObject({ model: { provider: "cloud", id: "strong" }, system: ADVISOR_SYSTEM_PROMPT });
     // the worker's small token cap, disabled thinking and fixed temperature must not apply
     expect(seen[0]?.options).toMatchObject({ maxTokens: 8192, reasoning: "medium", temperature: undefined });
