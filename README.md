@@ -26,12 +26,18 @@ const { results } = await tools.llm_query_batched({
 return results;
 ```
 
-Run slow local worker calls in the background and collect them later:
+Run slow local worker calls in the background and collect them in a later script:
 
 ```js
-const { job } = await tools.llm_query({ prompt: "Summarize retry logic", handle: repo.handle, file: "client.ts", background: true });
+// script 1
+const repo = await tools.rlm_load({ paths: ["src"] });
+const { job } = await tools.llm_query({ prompt: "Summarize retry logic", handle: repo.handle, file: "src/client.ts", background: true });
 store("job", job);
-// later script:
+return { job };
+```
+
+```js
+// script 2
 const { done, pending } = await tools.rlm_wait({ jobs: [load("job")] });
 return { done, pending };
 ```
@@ -39,6 +45,8 @@ return { done, pending };
 Have an advisor model review finished work (when `advisor` is configured):
 
 ```js
+const repo = await tools.rlm_load({ paths: ["src"] });
+const answer = "The client retries 429 and 503 responses with exponential backoff.";
 return await tools.rlm_advise({
   task: "Which errors does the client retry?",
   work: answer,
@@ -122,8 +130,8 @@ Every key is optional. Invalid values and unknown keys warn on startup and keep 
 
 Model selection order:
 
-- Worker: per-call `model` -> `worker` -> current session model (local session model wins when `preferLocalSessionModel` is `true`).
-- Child: per-call `model` -> `childModel` -> `worker` -> current session model.
+- Worker: per-call `model` -> `worker` -> current session model (local session model wins over `worker` when `preferLocalSessionModel` is `true`).
+- Child: per-call `model` -> `childModel` -> `worker` -> current session model (local session model wins over `childModel` and `worker` when `preferLocalSessionModel` is `true`).
 - Advisor: `advisor` only.
 
 Models must exist in Pi's registry (`models.json`, built-in providers, or provider extensions).
