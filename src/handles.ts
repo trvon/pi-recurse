@@ -70,6 +70,7 @@ const outside = (path: string) => isAbsolute(path) || path.split(sep)[0] === "..
  * `cwd` even when `base` is outside it. Directories are excluded as a whole.
  */
 function excluder(cwd: string, base: string, patterns: string[]): (absolute: string, directory: boolean) => boolean {
+  if (patterns.length === 0) return () => false;
   // Globs do not let "**" cross names with a leading dot. An exclude should, so hide those dots.
   const hide = (path: string) => path.split(sep).join("/").replace(/(^|[/{,])\.(?=[^/.])/g, "$1\uE000");
   // "**" does not cross ".." either, so any-depth patterns see paths from the nearest directory holding both.
@@ -87,7 +88,7 @@ function excluder(cwd: string, base: string, patterns: string[]): (absolute: str
     if (isAbsolute(pattern)) fromCwd.push(hide(relative(cwd, pattern) || "**"));
     else if (glob.startsWith("**/")) anyDepth.push(hide(glob));
     // like .gitignore, a bare name or extension applies at any depth
-    else if (!glob.includes("/") && glob !== "..") anyDepth.push(hide(`**/${glob}`));
+    else if (!glob.includes("/") && glob !== ".." && glob !== "." && glob !== "") anyDepth.push(hide(`**/${glob}`));
     else fromCwd.push(hide(glob.replace(/^(\.\/)+/, "")), hide(relative(cwd, resolve(cwd, glob)) || "**"));
   }
   return (absolute, directory) => {
@@ -104,18 +105,27 @@ function excluder(cwd: string, base: string, patterns: string[]): (absolute: str
  * the excludes of Node's glob stop working when the root has glob characters or the pattern is absolute.
  */
 async function* walk(base: string, rest: string, excluded: (absolute: string, directory: boolean) => boolean): AsyncGenerator<string> {
-  const depth = rest.includes("**") ? Number.POSITIVE_INFINITY : rest.split("/").length;
+  const maxDepth = rest.includes("**") ? Number.POSITIVE_INFINITY : rest.split("/").length;
   const wantsDots = /(^|[/{,])\./.test(rest);
-  const pending = [""];
-  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
-    for (const entry of await readdir(join(base, dir), { withFileTypes: true }).catch(() => [])) {
-      const path = dir ? `${dir}/${entry.name}` : entry.name;
-      const absolute = join(base, path);
-      if (entry.isDirectory()) {
-        const hidden = entry.name.startsWith(".") && !wantsDots;
-        if (!hidden && path.split("/").length < depth && !SKIPPED_DIRECTORY.test(entry.name) && !excluded(absolute, true)) pending.push(path);
-      } else if (matchesGlob(path, rest) && !excluded(absolute, false) && (entry.isFile() || (await stat(absolute).catch(() => undefined))?.isFile())) {
-        yield absolute;
+  const allNonDot = rest === "**/*";
+  const pending: { dir: string; depth: number }[] = [{ dir: "", depth: 0 }];
+  while (pending.length > 0) {
+    const batch = pending.splice(0, 16);
+    const listings = await Promise.all(batch.map(async (item) => ({ ...item, entries: await readdir(join(base, item.dir), { withFileTypes: true }).catch(() => []) })));
+    for (const { dir, depth, entries } of listings) {
+      const nextDepth = depth + 1;
+      for (const entry of entries) {
+        const path = dir ? `${dir}/${entry.name}` : entry.name;
+        const absolute = join(base, path);
+        if (entry.isDirectory()) {
+          const hidden = entry.name.startsWith(".") && !wantsDots;
+          if (!hidden && nextDepth < maxDepth && !SKIPPED_DIRECTORY.test(entry.name) && !excluded(absolute, true)) pending.push({ dir: path, depth: nextDepth });
+        } else {
+          const matched = allNonDot ? !entry.name.startsWith(".") : matchesGlob(path, rest);
+          if (matched && !excluded(absolute, false) && (entry.isFile() || (await stat(absolute).catch(() => undefined))?.isFile())) {
+            yield absolute;
+          }
+        }
       }
     }
   }
@@ -140,22 +150,65 @@ export function lineSlice(text: string, start: number, count: number): string {
   return "";
 }
 
-function countLines(text: string): number {
-  if (text.length === 0) return 0;
-  let n = 1;
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++;
+function countNewlines(text: string): number {
+  let n = 0;
+  for (let pos = text.indexOf("\n"); pos >= 0; pos = text.indexOf("\n", pos + 1)) n++;
   return n;
 }
 
+function countLines(text: string): number {
+  return text.length === 0 ? 0 : countNewlines(text) + 1;
+}
+
 function isBinary(buf: Buffer): boolean {
-  const n = Math.min(buf.length, 8192);
-  for (let i = 0; i < n; i++) if (buf[i] === 0) return true;
-  return false;
+  return buf.subarray(0, 8192).includes(0);
+}
+
+/** Multiline pre-check to skip non-matching files without splitting lines; skipped for dotAll or lookarounds. */
+function filePrecheck(pattern: string, flags: string): RegExp | undefined {
+  if (flags.includes("s") || pattern.includes("(?")) return undefined;
+  return new RegExp(pattern, flags.includes("m") ? flags : `${flags}m`);
+}
+
+function grepRange(
+  text: string, rangeStart: number, rangeEnd: number, file: string | undefined, re: RegExp, context: number, max: number, out: GrepMatch[],
+): void {
+  let start = rangeStart;
+  let lineNo = 0;
+  while (start <= rangeEnd && out.length < max) {
+    const nl = text.indexOf("\n", start);
+    const end = nl < 0 || nl > rangeEnd ? rangeEnd : nl;
+    const line = text.slice(start, end);
+    lineNo++;
+    if (re.test(line)) {
+      const before: string[] = [];
+      if (context > 0 && start > rangeStart) {
+        let pos = start - 1;
+        for (let k = 0; k < context && pos >= rangeStart; k++) {
+          const prevNl = pos > rangeStart ? text.lastIndexOf("\n", pos - 1) : -1;
+          const lineStart = prevNl < rangeStart ? rangeStart : prevNl + 1;
+          before.push(text.slice(lineStart, pos));
+          pos = lineStart - 1;
+        }
+        before.reverse();
+      }
+      const after: string[] = [];
+      for (let pos = end + 1; pos <= rangeEnd && after.length < context; ) {
+        const nextNl = text.indexOf("\n", pos);
+        const nextEnd = nextNl < 0 || nextNl > rangeEnd ? rangeEnd : nextNl;
+        after.push(text.slice(pos, nextEnd));
+        pos = nextEnd + 1;
+      }
+      out.push({ file, line: lineNo, text: line, before, after });
+    }
+    start = end + 1;
+  }
 }
 
 export class HandleStore {
   private readonly owned = new Set<string>();
   private readonly slices = new Set<string>();
+  private readonly fileIndex = new WeakMap<Handle, Map<string, LoadedFile>>();
   private disposed = false;
 
   constructor(
@@ -291,27 +344,44 @@ export class HandleStore {
     const parts: string[] = [];
     const files: LoadedFile[] = [];
     const skipped: string[] = [];
+    const cwdPrefix = options.cwd.endsWith(sep) ? options.cwd : options.cwd + sep;
     let offset = 0;
     let bytes = 0;
-    for (const abs of sorted) {
-      const st = await stat(abs).catch(() => undefined);
-      if (!st?.isFile()) continue;
-      const rel = relative(options.cwd, abs) || abs;
-      if (bytes + st.size > options.maxBytes) {
-        throw new Error(`input exceeds ${options.maxBytes} bytes at ${rel}. Narrow the pattern or raise maxLoadBytes in pi-recurse.json.`);
+    let totalNewlines = 0;
+    const CHUNK = 32;
+    for (let i = 0; i < sorted.length; i += CHUNK) {
+      const chunk = sorted.slice(i, i + CHUNK);
+      const stats = await Promise.all(chunk.map((abs) => stat(abs).catch(() => undefined)));
+      // Only read files that could fit within remaining maxBytes so oversized files are never loaded into memory.
+      const reads = await Promise.all(
+        chunk.map((abs, j) => {
+          const st = stats[j];
+          return st?.isFile() && st.size <= options.maxBytes - bytes ? readFile(abs) : Promise.resolve(undefined);
+        }),
+      );
+      for (let j = 0; j < chunk.length; j++) {
+        const st = stats[j];
+        if (!st?.isFile()) continue;
+        const abs = chunk[j] as string;
+        const rel = abs.startsWith(cwdPrefix) ? abs.slice(cwdPrefix.length) : relative(options.cwd, abs) || abs;
+        if (bytes + st.size > options.maxBytes) {
+          throw new Error(`input exceeds ${options.maxBytes} bytes at ${rel}. Narrow the pattern or raise maxLoadBytes in pi-recurse.json.`);
+        }
+        const buf = reads[j] ?? (await readFile(abs));
+        if (isBinary(buf)) {
+          skipped.push(rel);
+          continue;
+        }
+        const content = buf.toString("utf8");
+        const header = `=== FILE: ${rel} ===\n`;
+        const start = offset + header.length;
+        const newlines = countNewlines(content);
+        parts.push(header, content, "\n");
+        files.push({ path: rel, start, end: start + content.length, lines: content.length === 0 ? 0 : newlines + 1 });
+        offset = start + content.length + 1;
+        bytes += buf.length;
+        totalNewlines += newlines + 2;
       }
-      const buf = await readFile(abs);
-      if (isBinary(buf)) {
-        skipped.push(rel);
-        continue;
-      }
-      const content = buf.toString("utf8");
-      const header = `=== FILE: ${rel} ===\n`;
-      const start = offset + header.length;
-      parts.push(header, content, "\n");
-      files.push({ path: rel, start, end: start + content.length, lines: countLines(content) });
-      offset = start + content.length + 1;
-      bytes += buf.length;
     }
 
     const text = parts.join("");
@@ -321,16 +391,25 @@ export class HandleStore {
       text,
       files,
       bytes,
-      lines: countLines(text),
+      lines: text.length === 0 ? 0 : totalNewlines + 1,
     };
     this.retain(h, false);
     return this.summary(h, skipped, unmatched);
   }
 
+  private exactMap(h: Handle): Map<string, LoadedFile> {
+    let map = this.fileIndex.get(h);
+    if (!map) {
+      map = new Map(h.files.map((f) => [f.path, f]));
+      this.fileIndex.set(h, map);
+    }
+    return map;
+  }
+
   /** Text of one loaded file, by exact or suffix path match. */
   fileText(id: string, path: string): { path: string; text: string } {
     const h = this.get(id);
-    const exact = h.files.find((x) => x.path === path);
+    const exact = this.exactMap(h).get(path);
     const candidates = exact ? [exact] : h.files.filter((x) => x.path.endsWith(`/${path}`) || x.path.endsWith(`\\${path}`));
     if (candidates.length > 1) throw new Error(`ambiguous file "${path}" in handle ${id}; use an exact path`);
     const f = candidates[0];
@@ -349,43 +428,35 @@ export class HandleStore {
 
   /** File that contains a character offset, if the handle was loaded from files. */
   fileAt(id: string, offset: number): LoadedFile | undefined {
-    return this.get(id).files.find((f) => offset >= f.start && offset <= f.end);
+    const files = this.get(id).files;
+    let lo = 0;
+    let hi = files.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const f = files[mid] as LoadedFile;
+      if (offset < f.start) hi = mid - 1;
+      else if (offset > f.end) lo = mid + 1;
+      else return f;
+    }
+    return undefined;
   }
 
   grep(id: string, pattern: string, options: { flags?: string; context?: number; maxMatches?: number } = {}): GrepMatch[] {
     const h = this.get(id);
     const flags = (options.flags ?? "").replace(/[gy]/g, "");
     const re = new RegExp(pattern, flags);
+    const pre = filePrecheck(pattern, flags);
     const context = Math.max(0, options.context ?? 0);
     const max = Math.max(1, options.maxMatches ?? 50);
     const out: GrepMatch[] = [];
-    const lines = h.text.split("\n");
-    let offset = 0;
-    let fileIdx = 0;
-    let fileLine = 0;
-    for (let i = 0; i < lines.length && out.length < max; i++) {
-      const line = lines[i] ?? "";
-      while (fileIdx < h.files.length && offset > (h.files[fileIdx]?.end ?? 0)) {
-        fileIdx++;
-        fileLine = 0;
-      }
-      const file = h.files[fileIdx];
-      const inFile = file && offset >= file.start && offset <= file.end;
-      if (inFile) fileLine++;
-      // In a handle made from files, lines outside every file are the separators this store added.
-      if ((inFile || h.files.length === 0) && re.test(line)) {
-        // Context stops at the edges of the file the match is in.
-        const first = inFile ? i - (fileLine - 1) : 0;
-        const end = inFile ? first + Math.max(1, file.lines) : lines.length;
-        out.push({
-          file: inFile ? file.path : undefined,
-          line: inFile ? fileLine : i + 1,
-          text: line,
-          before: lines.slice(Math.max(first, i - context), i),
-          after: lines.slice(i + 1, Math.min(end, i + 1 + context)),
-        });
-      }
-      offset += line.length + 1;
+    if (h.files.length === 0) {
+      grepRange(h.text, 0, h.text.length, undefined, re, context, max, out);
+      return out;
+    }
+    for (const file of h.files) {
+      if (out.length >= max) break;
+      if (pre && !pre.test(h.text.slice(file.start, file.end))) continue;
+      grepRange(h.text, file.start, file.end, file.path, re, context, max, out);
     }
     return out;
   }
@@ -393,9 +464,12 @@ export class HandleStore {
   /** Matching paths only: stop at each file's first hit instead of allocating every match. */
   matchingFiles(id: string, pattern: string, flags = ""): string[] {
     const h = this.get(id);
-    const re = new RegExp(pattern, flags.replace(/[gy]/g, ""));
+    const clean = flags.replace(/[gy]/g, "");
+    const re = new RegExp(pattern, clean);
+    const pre = filePrecheck(pattern, clean);
     const paths: string[] = [];
     for (const file of h.files) {
+      if (pre && !pre.test(h.text.slice(file.start, file.end))) continue;
       let start = file.start;
       while (start <= file.end) {
         const newline = h.text.indexOf("\n", start);

@@ -4,10 +4,8 @@ import type { Advisor } from "./advisor.js";
 import type { ChildRequest, ChildResult } from "./child.js";
 import type { RecurseConfig } from "./config.js";
 import { type HandleStore, lineSlice } from "./handles.js";
-import type { JobStore } from "./jobs.js";
+import { errorText, type JobStore, type Json } from "./jobs.js";
 import { type ModelRuntime, type QueryInput, type QueryResult, type Worker, workerRuntime } from "./worker.js";
-
-type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 function ok(value: Json, summary: string) {
   return { content: [{ type: "text" as const, text: summary }], details: value, structuredContent: value };
@@ -167,7 +165,7 @@ export function advisorGuideline(exposure: "codemode" | "direct"): string {
   return (
     `Before giving a final answer to a task that took several steps, have a stronger model check it: ${t}rlm_advise({ task, work, evidence }) ` +
     "with the source text your conclusions rest on as evidence. Fix what it reports. Only the verdict \"approve\" means the work passed. " +
-    "Its calls are limited: send finished work, and skip it for simple questions."
+    "Send finished work, and skip it for simple questions."
   );
 }
 
@@ -581,10 +579,6 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       return run(signal, onUpdate);
     },
   });
-}
-
-function errorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 function summarize(store: HandleStore, id: string): ChildRequest["handles"][number] {

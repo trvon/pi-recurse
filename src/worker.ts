@@ -79,6 +79,8 @@ export interface WorkerRole {
   /** Tool and setting named when the call budget is used up. */
   tool: string;
   budgetKey: string;
+  promptLimitKey: string;
+  label: string;
   /** undefined leaves the provider's default; some reasoning models reject any other. */
   temperature: number | undefined;
 }
@@ -90,7 +92,13 @@ export class Worker {
 
   constructor(
     private readonly config: RecurseConfig,
-    private readonly role: WorkerRole = { tool: "llm_query", budgetKey: "maxCalls", temperature: config.workerTemperature },
+    private readonly role: WorkerRole = {
+      tool: "llm_query",
+      budgetKey: "maxCalls",
+      promptLimitKey: "maxPromptChars",
+      label: "worker",
+      temperature: config.workerTemperature,
+    },
   ) {
     this.limiter = new Limiter(config.concurrency);
   }
@@ -138,9 +146,11 @@ export class Worker {
   buildPrompt(input: QueryInput): string {
     const prompt = input.context === undefined ? input.prompt : `<context>\n${input.context}\n</context>\n\n${input.prompt}`;
     if (prompt.length > this.config.maxPromptChars) {
-      throw new Error(
-        `sub-query is ${prompt.length} chars; the limit is ${this.config.maxPromptChars}. Split the context into smaller pieces (rlm_peek ranges or files).`,
-      );
+      const hint =
+        this.role.tool === "rlm_advise"
+          ? `Reduce work/evidence or raise ${this.role.promptLimitKey} in pi-recurse.json.`
+          : "Split the context into smaller pieces (rlm_peek ranges or files).";
+      throw new Error(`${this.role.tool} prompt is ${prompt.length} chars; the limit is ${this.config.maxPromptChars}. ${hint}`);
     }
     return prompt;
   }
@@ -172,7 +182,7 @@ export class Worker {
       );
     }, signal);
     if (message.stopReason === "error" || message.stopReason === "aborted") {
-      throw new Error(`worker ${name} failed: ${message.errorMessage ?? message.stopReason}`);
+      throw new Error(`${this.role.label} ${name} failed: ${message.errorMessage ?? message.stopReason}`);
     }
     const text = message.content
       .filter((c) => c.type === "text")
