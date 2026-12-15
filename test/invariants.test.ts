@@ -97,6 +97,7 @@ describe("invariants: HandleStore", () => {
         ["single.txt", "alpha"],
         ["multi.txt", "foo\nbar\nbaz\n"],
         ["spaces.txt", "a\nb\na b\nfoo bar\n"],
+        ["crossline.txt", "x\ny\n"],
         ["bin.dat", "hello\0world"],
       ];
       for (const [name, content] of files) await writeFile(join(cwd, name), content);
@@ -113,7 +114,7 @@ describe("invariants: HandleStore", () => {
         expect(store.fileText(summary.handle, f.path)).toEqual({ path: f.path, text });
       }
 
-      // Intervals are strictly disjoint and ordered; fileAt matches linear oracle at every offset
+      // Intervals are strictly disjoint and ordered; fileAt matches the inclusive [start, end] contract at every offset
       for (let i = 1; i < h.files.length; i++) {
         expect(h.files[i - 1]!.end).toBeLessThan(h.files[i]!.start);
       }
@@ -122,8 +123,10 @@ describe("invariants: HandleStore", () => {
         expect(store.fileAt(summary.handle, offset)).toEqual(expected);
       }
 
-      // Tricky patterns: \s across newlines, dotAll, lookbehinds, anchors, empty match
+      // Tricky patterns: cross-line \s and dotAll s (must NOT match crossline.txt), lookbehinds, anchors, empty match
       const cases: [string, string][] = [
+        ["x\\sy", ""],
+        ["x.*y", "s"],
         ["a\\sb", ""],
         ["foo.*bar", "s"],
         ["(?<!\\n)bar", ""],
@@ -193,23 +196,29 @@ describe("invariants: JobStore", () => {
     const store = new JobStore();
     const resolvers = new Map<string, () => void>();
     const signals = new Map<string, AbortSignal>();
+    const abortedJobs = new Set<string>();
     const collected = new Set<string>();
 
     for (let i = 0; i < 12; i++) {
+      const expectedId = `j${i + 1}`;
       const id = store.start("llm_query", `job-${i}`, (signal) => {
-        signals.set(`j${i + 1}`, signal);
+        signals.set(expectedId, signal);
         return new Promise((resolve, reject) => {
           if (i % 4 === 3) {
             reject(new Error(`boom-${i}`));
             return;
           }
-          resolvers.set(`j${i + 1}`, () => resolve({ ok: i }));
+          signal.addEventListener("abort", () => {
+            abortedJobs.add(expectedId);
+            reject(new Error("aborted"));
+          }, { once: true });
+          resolvers.set(expectedId, () => resolve({ ok: i }));
         });
       });
       expect(store.size).toBeLessThanOrEqual(MAX_JOBS);
       expect(store.running).toBeLessThanOrEqual(store.size);
       expect(store.list()).toHaveLength(store.size);
-      expect(id).toBe(`j${i + 1}`);
+      expect(id).toBe(expectedId);
     }
 
     // Complete a few, cancel a few
@@ -229,11 +238,14 @@ describe("invariants: JobStore", () => {
     expect(store.size).toBe(r1.pending.length);
     expect(store.running).toBe(r1.pending.length);
 
-    // Dispose aborts every remaining running job and refuses new ones
+    // Dispose aborts every remaining running job, triggers their abort handlers, and refuses new ones
     store.dispose();
     expect(store.size).toBe(0);
     expect(store.running).toBe(0);
-    for (const p of r1.pending) expect(signals.get(p.job)?.aborted).toBe(true);
+    for (const p of r1.pending) {
+      expect(signals.get(p.job)?.aborted).toBe(true);
+      expect(abortedJobs.has(p.job)).toBe(true);
+    }
     expect(() => store.start("llm_query", "late", async () => "x")).toThrow(/session ended/);
   });
 });
@@ -263,7 +275,7 @@ describe("invariants: Limiter", () => {
       await Promise.all(tasks);
       expect(active).toBe(0);
       expect(peak).toBeLessThanOrEqual(limit);
-      expect(started).toEqual([...started].sort((a, b) => a - b));
+      expect(started).toEqual(Array.from({ length: 16 }, (_, i) => i).filter((i) => i !== limit + 2));
     }
   });
 });
