@@ -23,7 +23,7 @@ class Rng {
 }
 
 describe("invariants: ReviewTracker", () => {
-  it("always terminates with at most 2 reminders and upholds approval/error soundness", () => {
+  it("terminates when a reminder is ignored, resets on re-review, and upholds approval/error soundness", () => {
     const tools = ["read", "bash", "grep", "edit", "write", "codemode", "rlm_handles", "rlm_wait", "rlm_jobs", "rlm_advise"] as const;
     const verdicts: Verdict[] = ["approve", "revise", "unclear"];
     const notWork = new Set(["codemode", "rlm_handles", "rlm_advise", "rlm_wait", "rlm_jobs"]);
@@ -31,11 +31,11 @@ describe("invariants: ReviewTracker", () => {
     for (let seed = 1; seed <= 200; seed++) {
       const r = new Rng(seed);
       const tracker = new ReviewTracker();
-      const sent: string[] = [];
       let workCalls = 0;
       let changed = false;
       let verdict: Verdict | undefined;
       let failed = false;
+      let reminded = false;
 
       const steps = r.int(1, 25);
       for (let s = 0; s < steps; s++) {
@@ -45,6 +45,7 @@ describe("invariants: ReviewTracker", () => {
           const v = r.pick(verdicts);
           tracker.record(tool, isError, isError ? undefined : { verdict: v });
           failed = isError;
+          reminded = false;
           if (!isError) verdict = v;
         } else {
           tracker.record(tool, isError, undefined);
@@ -52,7 +53,10 @@ describe("invariants: ReviewTracker", () => {
             workCalls++;
             if ((tool === "edit" || tool === "write") && !isError) {
               changed = true;
-              if (verdict === "approve") verdict = undefined;
+              if (verdict === "approve") {
+                verdict = undefined;
+                reminded = false;
+              }
             }
           }
         }
@@ -68,22 +72,19 @@ describe("invariants: ReviewTracker", () => {
           expect(tracker.unapproved()).toBeDefined();
           if (r.next() < 0.4) {
             const due = tracker.next();
-            if (due) {
-              expect(sent).not.toContain(due);
-              sent.push(due);
+            if (reminded) expect(due).toBeUndefined();
+            else {
+              expect(due).toBe(verdict === undefined ? "missing" : "rejected");
+              reminded = true;
+              // Ignoring a reminder without calling rlm_advise always terminates immediately.
+              expect(tracker.next()).toBeUndefined();
             }
           }
         }
       }
-      // Drain remaining reminders: must terminate in <= 2 total.
-      for (let i = 0; i < 5; i++) {
-        const due = tracker.next();
-        if (due) {
-          expect(sent).not.toContain(due);
-          sent.push(due);
-        }
-      }
-      expect(sent.length).toBeLessThanOrEqual(2);
+      // Draining without new tool calls always terminates in at most 1 reminder.
+      tracker.next();
+      expect(tracker.next()).toBeUndefined();
     }
   });
 });

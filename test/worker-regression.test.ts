@@ -92,7 +92,7 @@ describe("worker failure and budget edges", () => {
     await first;
     expect(rt.completeSimple).toHaveBeenCalledOnce();
     expect(worker.callsUsed).toBe(1);
-    expect(worker.callsLeft).toBe(DEFAULTS.maxCalls - 1);
+    expect(worker.callsLeft).toBeUndefined();
   });
 
   it("forwards max_tokens and signal, handles absent usage/text and aborted replies", async () => {

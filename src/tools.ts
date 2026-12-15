@@ -424,7 +424,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       const results = await runBatch(worker, runtime, ctx.model, store, p.queries, signal, (done, total) =>
         onUpdate?.({ content: [{ type: "text", text: `${done}/${total} sub-queries done` }], details: { done, total } }));
       const failed = results.filter((r) => "error" in r).length;
-      return ok({ results }, `${results.length - failed}/${results.length} answered${failed ? `, ${failed} failed` : ""}; ${worker.callsLeft} calls left`);
+      return ok({ results }, `${results.length - failed}/${results.length} answered${failed ? `, ${failed} failed` : ""}${worker.callsLeft !== undefined ? `; ${worker.callsLeft} calls left` : ""}`);
     },
   });
 
@@ -512,6 +512,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
         advice: Type.String(),
         model: Type.String(),
         calls_left: Type.Optional(Type.Number()),
+        action: Type.Optional(Type.String()),
       }),
       async execute(_id, p, signal, _onUpdate, ctx) {
         const evidence = (p.evidence ?? []).map((e) => {
@@ -520,9 +521,19 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
           return { label: `${e.file} (pasted)`, text: selectText(store, { ...e, file: undefined }).text };
         });
         const r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
+        const action =
+          r.verdict === "approve"
+            ? undefined
+            : 'Not approved: do not answer the user yet. Fix the reported issues (or gather missing evidence) and call rlm_advise again until the verdict is "approve".';
         return ok(
-          { verdict: r.verdict, advice: r.advice, model: r.model, ...(advisor.callsLeft !== undefined ? { calls_left: advisor.callsLeft } : {}) },
-          `verdict: ${r.verdict}\n${r.advice}`,
+          {
+            verdict: r.verdict,
+            advice: r.advice,
+            model: r.model,
+            ...(advisor.callsLeft !== undefined ? { calls_left: advisor.callsLeft } : {}),
+            ...(action ? { action } : {}),
+          },
+          `verdict: ${r.verdict}\n${r.advice}${action ? `\n\n${action}` : ""}`,
         );
       },
     });

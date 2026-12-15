@@ -80,11 +80,16 @@ describe("automatic review in a real session", () => {
     expect(seen).toContain("tools.rlm_advise({ task, work, evidence })");
   });
 
-  it("asks for a second look after a rejection", async () => {
-    const s = await start([WORK, ADVISE, say("ignored it"), ADVISE, say("fixed")], ["VERDICT: revise\nwrong", "VERDICT: approve"]);
+  it("keeps asking after multiple rejections until approved", async () => {
+    const s = await start(
+      [WORK, ADVISE, say("first draft"), ADVISE, say("second draft"), ADVISE, say("fixed")],
+      ["VERDICT: revise\nwrong 1", "VERDICT: revise\nwrong 2", "VERDICT: approve"],
+    );
     await s.session.prompt("question");
-    expect(s.reminders()).toEqual([expect.stringContaining("did not approve")]);
+    expect(s.reminders()).toHaveLength(2);
+    expect(s.reminders().every((r) => r.includes("did not approve"))).toBe(true);
     expect(s.session.getLastAssistantText()).toBe("fixed");
+    expect(s.notices).toEqual([]);
   });
 
   it("ends even if the model ignores every reminder, and starts afresh on the next prompt", async () => {
@@ -134,7 +139,7 @@ describe("automatic review in a real session", () => {
     await failed.session.prompt("question");
     expect(failed.reminders()).toEqual([]);
     expect(failed.notices).toEqual([expect.stringContaining("the review failed")]);
-    const rejected = await start([WORK, ADVISE, say("a"), ADVISE, say("b")], ["VERDICT: revise\nx", "VERDICT: revise\ny"]);
+    const rejected = await start([WORK, ADVISE, say("a"), ADVISE, say("b"), say("c")], ["VERDICT: revise\nx", "VERDICT: revise\ny"]);
     await rejected.session.prompt("question");
     expect(rejected.notices).toEqual([expect.stringContaining("asked for changes")]);
   });

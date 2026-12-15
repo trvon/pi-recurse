@@ -110,7 +110,7 @@ Every key is optional. Invalid values and unknown keys warn on startup and keep 
 | `workerMaxTokens` | `512` | Output-token cap per worker call, including reasoning. Per-call `max_tokens` wins. |
 | `workerThinking` | `"off"` | Worker reasoning: `off`, `minimal`, `low`, `medium`, `high`. |
 | `workerTemperature` | `0` | Worker sampling temperature (`0` to `2`). |
-| `maxCalls` | `500` | Worker-query budget per Pi process, including children. |
+| `maxCalls` | `null` (unlimited) | Optional worker-query cap per Pi process, including children. |
 | `maxPromptChars` | `200000` | Maximum worker prompt length (context, wrapper, and prompt). |
 | `maxLoadBytes` | `67108864` (64 MiB) | Maximum input bytes per `rlm_load`. |
 | `maxLoadFiles` | `5000` | Maximum files per `rlm_load`. |
