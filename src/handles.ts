@@ -352,13 +352,14 @@ export class HandleStore {
     for (let i = 0; i < sorted.length; i += CHUNK) {
       const chunk = sorted.slice(i, i + CHUNK);
       const stats = await Promise.all(chunk.map((abs) => stat(abs).catch(() => undefined)));
-      // Only read files that could fit within remaining maxBytes so oversized files are never loaded into memory.
-      const reads = await Promise.all(
-        chunk.map((abs, j) => {
-          const st = stats[j];
-          return st?.isFile() && st.size <= options.maxBytes - bytes ? readFile(abs) : Promise.resolve(undefined);
-        }),
-      );
+      // Reserve cumulative bytes in sorted order so a rejected load never reads past maxBytes in parallel.
+      let reserved = bytes;
+      const shouldRead = stats.map((st) => {
+        if (!st?.isFile() || reserved + st.size > options.maxBytes) return false;
+        reserved += st.size;
+        return true;
+      });
+      const reads = await Promise.all(chunk.map((abs, j) => (shouldRead[j] ? readFile(abs) : Promise.resolve(undefined))));
       for (let j = 0; j < chunk.length; j++) {
         const st = stats[j];
         if (!st?.isFile()) continue;
