@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.6](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.5...pi-recurse-v0.1.6) (2026-12-15)
+
+
+### Bug Fixes
+
+* uncap maxCalls and advisor revision retries, tighten revise prompts ([2b792a9](https://github.com/trvon/pi-recurse/commit/2b792a98d121bec9ea400b995c850b5f9bc9c971))
+* uncap maxCalls and advisor revision retries, tighten revise prompts ([16be9a6](https://github.com/trvon/pi-recurse/commit/16be9a6335decea2582b5c59a21bd1d3fbd31a41))
+* uncap maxCalls and advisor revision retries, tighten revise prompts ([20cf628](https://github.com/trvon/pi-recurse/commit/20cf628bb0b7b31e17d96caf8af4d8cc1482daa9))
+
 ## [0.1.5](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.4...pi-recurse-v0.1.5) (2026-12-15)
 
 
