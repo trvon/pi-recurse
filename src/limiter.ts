@@ -1,7 +1,8 @@
 /** Runs at most `limit` tasks at once; the rest wait in FIFO order. */
 export class Limiter {
   private active = 0;
-  private readonly waiting: (() => void)[] = [];
+  private waiting: (() => void)[] = [];
+  private head = 0;
 
   constructor(private readonly limit: number) {}
 
@@ -14,7 +15,7 @@ export class Limiter {
           resolve();
         };
         const abort = () => {
-          const index = this.waiting.indexOf(resume);
+          const index = this.waiting.indexOf(resume, this.head);
           if (index >= 0) this.waiting.splice(index, 1);
           reject(signal?.reason);
         };
@@ -29,9 +30,16 @@ export class Limiter {
       return await task();
     } finally {
       // Hand the occupied slot directly to the next waiter; a newcomer cannot steal it.
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.active--;
+      if (this.head < this.waiting.length) {
+        const next = this.waiting[this.head++]!;
+        if (this.head * 2 >= this.waiting.length) {
+          this.waiting = this.waiting.slice(this.head);
+          this.head = 0;
+        }
+        next();
+      } else {
+        this.active--;
+      }
     }
   }
 }

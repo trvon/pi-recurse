@@ -26,8 +26,11 @@ export interface Advice {
   model: string;
 }
 
+const VERDICT_LINE = /^[*_`#\s]*verdict[*_`]*\s*:[*_`\s]*(approve|revise)[*_`.\s]*$/i;
+
 const verdictOf = (line: string): Verdict => {
-  const word = /^[*_`#\s]*verdict[*_`]*\s*:[*_`\s]*(approve|revise)[*_`.\s]*$/i.exec(line)?.[1]?.toLowerCase();
+  if (line.length < 14) return "unclear";
+  const word = VERDICT_LINE.exec(line)?.[1]?.toLowerCase();
   return word === "approve" || word === "revise" ? word : "unclear";
 };
 
@@ -38,10 +41,15 @@ const verdictOf = (line: string): Verdict => {
 export function parseVerdict(reply: string): { verdict: Verdict; advice: string } {
   const text = reply.trim();
   const lines = text.split("\n");
+  let seen: Verdict | undefined;
+  for (const line of lines) {
+    const v = verdictOf(line);
+    if (v === "unclear") continue;
+    if (seen !== undefined && seen !== v) return { verdict: "unclear", advice: text };
+    seen = v;
+  }
   const first = verdictOf(lines[0] ?? "");
   const last = verdictOf(lines.at(-1) ?? "");
-  const verdicts = new Set(lines.map(verdictOf).filter((v) => v !== "unclear"));
-  if (verdicts.size > 1) return { verdict: "unclear", advice: text };
   if (last !== "unclear") lines.pop();
   if (first !== "unclear") lines.shift();
   return { verdict: last === "unclear" ? first : last, advice: lines.join("\n").trim() };
@@ -61,23 +69,26 @@ export function advicePrompt(req: AdviceRequest): string {
  */
 export class Advisor {
   private readonly worker: Worker;
+  private readonly capped: boolean;
 
   constructor(config: RecurseConfig & { advisor: NonNullable<RecurseConfig["advisor"]> }) {
+    this.capped = config.advisorMaxCalls !== undefined;
     this.worker = new Worker(
       {
         ...config,
         worker: config.advisor,
         workerThinking: config.advisorThinking,
         workerMaxTokens: config.advisorMaxTokens,
-        maxCalls: config.advisorMaxCalls,
+        maxCalls: config.advisorMaxCalls ?? Number.POSITIVE_INFINITY,
         maxPromptChars: config.advisorMaxPromptChars,
       },
-      { tool: "rlm_advise", budgetKey: "advisorMaxCalls", temperature: undefined },
+      { tool: "rlm_advise", budgetKey: "advisorMaxCalls", promptLimitKey: "advisorMaxPromptChars", label: "advisor", temperature: undefined },
     );
   }
 
-  get callsLeft(): number {
-    return this.worker.callsLeft;
+  /** Remaining review calls, or undefined when advisorMaxCalls is unset. */
+  get callsLeft(): number | undefined {
+    return this.capped ? this.worker.callsLeft : undefined;
   }
 
   async review(runtime: ModelRuntime, req: AdviceRequest, signal?: AbortSignal): Promise<Advice> {

@@ -77,7 +77,7 @@ describe("rlm_advise", () => {
       task: "T", work: "W", focus: "F",
       evidence: [{ handle: files, file: "limiter.ts" }, { handle: notes, lines: { start: 2, count: 2 } }, { handle: notes, chars: { start: 0, end: 3 } }, { handle: files, file: "limiter.ts", lines: { start: 2, count: 1 } }, { handle: notes }, { text: "literal" }, { file: "src/x.ts", text: "quoted" }],
     });
-    expect(r).toEqual({ verdict: "revise", advice: "Line 2 says otherwise.", model: "cloud/strong", calls_left: 19 });
+    expect(r).toEqual({ verdict: "revise", advice: "Line 2 says otherwise.", model: "cloud/strong" });
     expect(seen[0]).toMatchObject({ model: { provider: "cloud", id: "strong" }, system: ADVISOR_SYSTEM_PROMPT });
     // the worker's small token cap, disabled thinking and fixed temperature must not apply
     expect(seen[0]?.options).toMatchObject({ maxTokens: 8192, reasoning: "medium", temperature: undefined });
@@ -113,6 +113,14 @@ describe("rlm_advise", () => {
     find.mockReturnValue(undefined);
     await expect(call("rlm_advise", { task: "t", work: "w" })).rejects.toThrow(/cloud\/strong is not configured/);
     expect(seen).toHaveLength(0);
+  });
+
+  it("is uncapped by default and accepts null to clear a cap", async () => {
+    const { call } = setup();
+    for (let i = 0; i < 25; i++) expect(await call("rlm_advise", { task: "t", work: "w" })).toEqual({ verdict: "approve", advice: "", model: "cloud/strong" });
+    const cleared = resolveConfig([{ source: "a", data: { advisorMaxCalls: 5 } }, { source: "b", data: { advisorMaxCalls: null } }]);
+    expect(cleared.config.advisorMaxCalls).toBeUndefined();
+    expect(cleared.warnings).toEqual([]);
   });
 
   it("has its own budget and prompt limit", async () => {

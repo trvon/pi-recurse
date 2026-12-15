@@ -92,7 +92,7 @@ The model is guided to use it; there is nothing to trigger:
 - Its system prompt says to have finished work reviewed.
 - If it tries to finish without an approval after editing files or making three or more tool calls, it is sent back once to get a review. After a rejection it is sent back once more.
 
-It is not sent back when the session already runs on the advisor's model, when the review failed, or when `advisorMaxCalls` is used up. When such work ends without an approval for any reason, a warning says so. The second answer follows the first in the transcript. `steer: false` turns the guidance off and leaves the tool.
+It is not sent back when the session already runs on the advisor's model, when the review failed, or when `advisorMaxCalls` is set and used up. When such work ends without an approval for any reason, a warning says so. The second answer follows the first in the transcript. `steer: false` turns the guidance off and leaves the tool.
 
 A review looks like this in a script:
 

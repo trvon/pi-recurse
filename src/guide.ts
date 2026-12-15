@@ -92,7 +92,7 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
     const { provider, id } = ctx?.model ?? {};
     // A session already running on the advisor's model would only be reviewing itself.
     if (!advisor || !available("rlm_advise") || (provider === config.advisor?.provider && id === config.advisor?.model)) return;
-    if (advisor.callsLeft > 0) add(advisorGuideline(reach));
+    if (advisor.callsLeft !== 0) add(advisorGuideline(reach));
     run = new ReviewTracker();
   });
   if (!advisor) return;

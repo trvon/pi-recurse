@@ -4,10 +4,8 @@ import type { Advisor } from "./advisor.js";
 import type { ChildRequest, ChildResult } from "./child.js";
 import type { RecurseConfig } from "./config.js";
 import { type HandleStore, lineSlice } from "./handles.js";
-import type { JobStore } from "./jobs.js";
+import { errorText, type JobStore, type Json } from "./jobs.js";
 import { type ModelRuntime, type QueryInput, type QueryResult, type Worker, workerRuntime } from "./worker.js";
-
-type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 function ok(value: Json, summary: string) {
   return { content: [{ type: "text" as const, text: summary }], details: value, structuredContent: value };
@@ -167,7 +165,7 @@ export function advisorGuideline(exposure: "codemode" | "direct"): string {
   return (
     `Before giving a final answer to a task that took several steps, have a stronger model check it: ${t}rlm_advise({ task, work, evidence }) ` +
     "with the source text your conclusions rest on as evidence. Fix what it reports. Only the verdict \"approve\" means the work passed. " +
-    "Its calls are limited: send finished work, and skip it for simple questions."
+    "Send finished work, and skip it for simple questions."
   );
 }
 
@@ -503,7 +501,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       exposure,
       executionMode: "parallel",
       description:
-        "Have a stronger model review your work before you rely on it. It sees only what you pass: the task, the work, and the evidence. Returns a verdict (approve, revise, or unclear when it gave none) and its advice. Calls are limited.",
+        "Have a stronger model review your work before you rely on it. It sees only what you pass: the task, the work, and the evidence. Returns a verdict (approve, revise, or unclear when it gave none) and its advice.",
       parameters: AdviseParams,
       prepareArguments: ((args: unknown) => {
         const a = args as { evidence?: unknown };
@@ -513,7 +511,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
         verdict: Type.Union([Type.Literal("approve"), Type.Literal("revise"), Type.Literal("unclear")]),
         advice: Type.String(),
         model: Type.String(),
-        calls_left: Type.Number(),
+        calls_left: Type.Optional(Type.Number()),
       }),
       async execute(_id, p, signal, _onUpdate, ctx) {
         const evidence = (p.evidence ?? []).map((e) => {
@@ -522,7 +520,10 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
           return { label: `${e.file} (pasted)`, text: selectText(store, { ...e, file: undefined }).text };
         });
         const r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
-        return ok({ verdict: r.verdict, advice: r.advice, model: r.model, calls_left: advisor.callsLeft }, `verdict: ${r.verdict}\n${r.advice}`);
+        return ok(
+          { verdict: r.verdict, advice: r.advice, model: r.model, ...(advisor.callsLeft !== undefined ? { calls_left: advisor.callsLeft } : {}) },
+          `verdict: ${r.verdict}\n${r.advice}`,
+        );
       },
     });
   }
@@ -578,10 +579,6 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       return run(signal, onUpdate);
     },
   });
-}
-
-function errorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 function summarize(store: HandleStore, id: string): ChildRequest["handles"][number] {
