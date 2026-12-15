@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.5](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.4...pi-recurse-v0.1.5) (2026-12-15)
+
+
+### Bug Fixes
+
+* remove default advisorMaxCalls cap ([e361f7b](https://github.com/trvon/pi-recurse/commit/e361f7bb675ec7c41d8fac740ff1ec1c49a3e9a2))
+* reserve cumulative maxBytes before parallel chunk reads ([d660ba0](https://github.com/trvon/pi-recurse/commit/d660ba0cd840346ac0eac2c1b1d0dd138577d213))
+
+
+### Performance Improvements
+
+* optimize handle loading and search, clean up advisor and limiter ([29e1d38](https://github.com/trvon/pi-recurse/commit/29e1d3866e9b90a4e685bd88c4a7db4169104760))
+
 ## [0.1.4](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.3...pi-recurse-v0.1.4) (2026-12-14)
 
 
