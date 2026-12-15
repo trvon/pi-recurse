@@ -223,8 +223,8 @@ describe("fuzz: untrusted shapes", () => {
       const layers = r.list(3, () => ({ source: "f", data: r.next() < 0.1 ? r.json() : r.object(2, KEYS) }));
       const { config } = resolveConfig(layers);
       expect(Object.keys(config).sort()).toEqual(Object.keys(DEFAULTS).sort());
-      for (const key of ["concurrency", "maxCalls", "maxLoadFiles"] as const) expect(Number.isInteger(config[key]) && config[key] >= 1).toBe(true);
-      expect(config.advisorMaxCalls === undefined || (Number.isInteger(config.advisorMaxCalls) && config.advisorMaxCalls >= 1)).toBe(true);
+      for (const key of ["concurrency", "maxLoadFiles"] as const) expect(Number.isInteger(config[key]) && config[key] >= 1).toBe(true);
+      for (const key of ["maxCalls", "advisorMaxCalls"] as const) expect(config[key] === undefined || (Number.isInteger(config[key]) && config[key] >= 1)).toBe(true);
       for (const key of ["worker", "child", "advisor"] as const) {
         const m = config[key];
         if (m) expect(m.provider.length > 0 && m.model.length > 0).toBe(true);

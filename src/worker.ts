@@ -117,8 +117,8 @@ export class Worker {
     return this.calls;
   }
 
-  get callsLeft(): number {
-    return Math.max(0, this.config.maxCalls - this.calls);
+  get callsLeft(): number | undefined {
+    return this.config.maxCalls === undefined ? undefined : Math.max(0, this.config.maxCalls - this.calls);
   }
 
   /**
@@ -161,7 +161,7 @@ export class Worker {
     const { model, name } = this.resolveModel(runtime, sessionModel, input.model);
     const prompt = this.buildPrompt(input);
     const message = await this.limiter.run(() => {
-      if (this.calls >= this.config.maxCalls) {
+      if (this.config.maxCalls !== undefined && this.calls >= this.config.maxCalls) {
         throw new Error(`${this.role.tool} budget of ${this.config.maxCalls} calls is used up (${this.role.budgetKey} in pi-recurse.json)`);
       }
       this.calls++;
