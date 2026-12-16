@@ -227,14 +227,19 @@ export class HandleStore {
     return new HandleStore(borrowed, new Set(), new Set(ids), ids[0]);
   }
 
-  /** Drop only this view's allocations; late initialization cannot resurrect a disposed view. */
-  dispose(): void {
-    this.disposed = true;
+  /** Drop all handles for a session switch while keeping the store usable. */
+  clear(): void {
     this.handles.clear();
     this.internal.clear();
     this.owned.clear();
     this.slices.clear();
     this.visible?.clear();
+  }
+
+  /** Drop only this view's allocations; late initialization cannot resurrect a disposed view. */
+  dispose(): void {
+    this.disposed = true;
+    this.clear();
   }
 
   private has(id: string): boolean {

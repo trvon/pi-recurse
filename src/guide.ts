@@ -7,8 +7,92 @@ import { advisorGuideline, steeringGuideline } from "./tools.js";
 export const REVIEW_AFTER_CALLS = 3;
 
 const CHANGES_FILES = new Set(["edit", "write"]);
-/** Wrappers and bookkeeping: they say nothing about how much work a run did. */
-const NOT_WORK = new Set(["codemode", "rlm_handles", "rlm_advise", "rlm_wait", "rlm_jobs"]);
+/** Wrappers and bookkeeping (including pi-loop controllers): they say nothing about how much work a run did. */
+export const NOT_WORK = new Set([
+  "codemode", "rlm_handles", "rlm_advise", "rlm_wait", "rlm_jobs",
+  "LoopCreate", "LoopList", "LoopUpdate", "LoopDelete", "LoopHelp",
+  "WorkflowCreate", "WorkflowClaim", "WorkflowRevise", "WorkflowTransition",
+  "OrchestrationCreate", "OrchestrationGet",
+  "MonitorCreate", "MonitorList", "MonitorUpdate", "MonitorStop",
+  "TaskCreate", "TaskList", "TaskGet", "TaskClaim", "TaskHeartbeat", "TaskUpdate", "TaskDelete",
+]);
+
+interface LoopFirePayload {
+  loopId?: string;
+  trigger?: { type?: string; source?: string } | string;
+  readOnly?: boolean;
+  recurring?: boolean;
+  taskBacklog?: boolean;
+  dynamic?: unknown;
+  orchestration?: unknown;
+  workflow?: {
+    currentState?: string;
+    definition?: { states?: Record<string, { terminal?: string } | undefined> };
+  };
+}
+
+/** True when a pi-loop wake is an intermediate/background turn rather than a final user-facing completion. */
+export function isIntermediateLoopWake(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const e = raw as LoopFirePayload;
+  if (e.readOnly) return true;
+  if (e.loopId?.startsWith("monitor:") || (typeof e.trigger === "object" && e.trigger?.source === "monitor:started")) return true;
+  if (e.workflow) {
+    const state = e.workflow.currentState ? e.workflow.definition?.states?.[e.workflow.currentState] : undefined;
+    return state?.terminal !== "completed";
+  }
+  return Boolean(e.dynamic || e.taskBacklog || e.recurring || e.orchestration);
+}
+
+export interface LoopHarnessState {
+  /** Consume any queued loop:fire wake for the starting run. */
+  beginRun(): void;
+  /** Clear active wake state once the run settles. */
+  endRun(): void;
+  /** Reset session-scoped flags on session_start / session_switch. */
+  reset(): void;
+  /** True when settle-time reminders must stand down for pi-loop. */
+  suppressSettleHooks(): boolean;
+}
+
+/** Tracks pi-loop wakes and circuit-breaker signals on pi.events so pi-recurse does not hijack loop turns. */
+export function createLoopHarnessState(pi: ExtensionAPI): LoopHarnessState {
+  let pendingIntermediate: boolean | undefined;
+  let activeIntermediate = false;
+  let circuitBreakerTripped = false;
+  const events = (pi as { events?: { on?: (channel: string, h: (data: unknown) => void) => void } }).events;
+  events?.on?.("loop:fire", (data) => {
+    pendingIntermediate = isIntermediateLoopWake(data);
+  });
+  events?.on?.("loops:circuit_breaker", () => {
+    circuitBreakerTripped = true;
+  });
+  // Wakes delivered from agent_end skip before_agent_start; observe the delivered pi-loop message directly.
+  pi.on("message_start", (event) => {
+    const msg = (event as { message?: { role?: string; customType?: string; details?: unknown } } | undefined)?.message;
+    if (msg?.role === "custom" && msg.customType === "pi-loop") {
+      activeIntermediate = isIntermediateLoopWake(msg.details);
+      pendingIntermediate = undefined;
+    }
+  });
+  return {
+    beginRun() {
+      activeIntermediate = pendingIntermediate ?? false;
+      pendingIntermediate = undefined;
+    },
+    endRun() {
+      activeIntermediate = false;
+    },
+    reset() {
+      pendingIntermediate = undefined;
+      activeIntermediate = false;
+      circuitBreakerTripped = false;
+    },
+    suppressSettleHooks() {
+      return circuitBreakerTripped || activeIntermediate;
+    },
+  };
+}
 
 type Reminder = "missing" | "rejected";
 
@@ -75,7 +159,7 @@ export function reminderText(kind: Reminder, exposure: "codemode" | "direct"): s
  * Points the model at the RLM tools and, with an advisor configured, makes it have its work
  * reviewed: a guideline up front, and a reminder if it tries to finish without an approval.
  */
-export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Advisor | undefined): void {
+export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Advisor | undefined, loopState?: LoopHarnessState): void {
   if (!config.steer) return;
   const reach = config.exposure === "direct" ? "direct" : "codemode";
   const gate = reach === "direct" ? "rlm_load" : "codemode";
@@ -98,6 +182,8 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
     // A session already running on the advisor's model would only be reviewing itself.
     if (!advisor || !available("rlm_advise") || (provider === config.advisor?.provider && id === config.advisor?.model)) return;
     if (advisor.callsLeft !== 0) add(advisorGuideline(reach));
+    // Intermediate pi-loop turns (non-terminal workflow phases, polls, dynamic iterations) are not final answers.
+    if (loopState?.suppressSettleHooks()) return;
     run = new ReviewTracker();
   });
   if (!advisor) return;
@@ -108,7 +194,7 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
 
   pi.on("agent_before_settle", (event) => {
     // Leave aborted and failed runs alone, and runs that go on anyway.
-    if (!run || event.outcome !== "completed" || event.continue || event.context.pendingMessages.length > 0 || advisor.callsLeft === 0) return undefined;
+    if (!run || loopState?.suppressSettleHooks() || event.outcome !== "completed" || event.continue || event.context.pendingMessages.length > 0 || advisor.callsLeft === 0) return undefined;
     const due = run.next();
     if (!due) return undefined;
     const reminder = { type: "custom_message" as const, customType: "pi-recurse-review", content: reminderText(due, reach), display: false };
@@ -117,7 +203,8 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
 
   // An unreviewed answer must not look like an approved one.
   pi.on("agent_settled", (event, ctx) => {
-    const reason = event.aborted ? undefined : run?.unapproved();
+    const suppressed = loopState?.suppressSettleHooks() ?? false;
+    const reason = event.aborted || suppressed ? undefined : run?.unapproved();
     run = undefined;
     if (!reason) return;
     const budget = advisor.callsLeft === 0 ? " (advisorMaxCalls is used up)" : "";
