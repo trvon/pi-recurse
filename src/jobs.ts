@@ -2,6 +2,14 @@ export type Json = string | number | boolean | null | Json[] | { [key: string]: 
 
 export type JobKind = "llm_query" | "llm_query_batched" | "rlm_query";
 export type JobStatus = "running" | "done" | "failed" | "cancelled";
+export type JobEventKind = "started" | "done" | "failed" | "cancelled" | "idle";
+
+export interface JobEvent {
+  kind: JobEventKind;
+  job?: JobView;
+  running: number;
+  size: number;
+}
 
 /** Most jobs one session may hold (running or finished but not yet collected). */
 export const MAX_JOBS = 64;
@@ -45,7 +53,19 @@ export class JobStore {
   private next = 1;
   private disposed = false;
 
-  constructor(private readonly prefix = "j") {}
+  constructor(
+    private readonly prefix = "j",
+    private readonly onEvent?: (event: JobEvent) => void,
+  ) {}
+
+  private emit(kind: JobEventKind, job?: Job): void {
+    if (!this.onEvent) return;
+    try {
+      this.onEvent({ kind, ...(job ? { job: view(job, false) } : {}), running: this.running, size: this.size });
+    } catch {
+      // listener failure must not break job settlement
+    }
+  }
 
   start(kind: JobKind, label: string, run: (signal: AbortSignal) => Promise<Json>): string {
     if (this.disposed) throw new Error("session ended; background jobs are unavailable");
@@ -55,17 +75,27 @@ export class JobStore {
     const id = `${this.prefix}${this.next++}`;
     const controller = new AbortController();
     const job: Job = { id, kind, label, started: performance.now(), status: "running", controller, settled: Promise.resolve() };
+    this.jobs.set(id, job);
+    this.emit("started", job);
     job.settled = run(controller.signal).then(
       (result) => {
-        if (job.status === "running") Object.assign(job, { status: "done", result });
+        if (job.status === "running") {
+          Object.assign(job, { status: "done", result, finished: performance.now() });
+          this.emit("done", job);
+          if (this.running === 0) this.emit("idle");
+        }
       },
       (e: unknown) => {
-        if (job.status === "running") Object.assign(job, { status: controller.signal.aborted ? "cancelled" : "failed", error: errorText(e) });
+        if (job.status === "running") {
+          const status = controller.signal.aborted ? "cancelled" : "failed";
+          Object.assign(job, { status, error: errorText(e), finished: performance.now() });
+          this.emit(status, job);
+          if (this.running === 0) this.emit("idle");
+        }
       },
     ).finally(() => {
       job.finished ??= performance.now();
     });
-    this.jobs.set(id, job);
     return id;
   }
 
@@ -136,8 +166,17 @@ export class JobStore {
       j.finished = performance.now();
       j.controller.abort();
       cancelled.push(id);
+      this.emit("cancelled", j);
     }
+    if (cancelled.length > 0 && this.running === 0) this.emit("idle");
     return cancelled;
+  }
+
+  /** Cancel and clear all jobs on session switch while keeping the store usable. */
+  reset(): void {
+    this.cancel([...this.jobs.keys()]);
+    this.jobs.clear();
+    this.disposed = false;
   }
 
   /** Cancel everything and refuse new jobs: the session is over. */

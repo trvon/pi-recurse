@@ -267,14 +267,16 @@ async function runBatch(
  * Before the agent finishes a run, remind it once of background jobs it has not collected:
  * their answers would otherwise be lost (and running ones keep using the worker).
  */
-export function registerJobReminder(pi: ExtensionAPI, jobs: JobStore, wait = "tools.rlm_wait"): void {
+export function registerJobReminder(pi: ExtensionAPI, jobs: JobStore, wait = "tools.rlm_wait", shouldSuppress?: () => boolean): void {
   let reminded = false;
   // Not agent_start: that also fires for the turn this reminder asks for, and would repeat it forever.
   pi.on("before_agent_start", () => {
     reminded = false;
   });
-  pi.on("agent_before_settle", () => {
-    if (reminded || jobs.size === 0) return undefined;
+  pi.on("agent_before_settle", (event) => {
+    const e = event as { outcome?: string; continue?: boolean; context?: { pendingMessages?: unknown[] } } | undefined;
+    if (e && (e.outcome !== "completed" || e.continue || (e.context?.pendingMessages?.length ?? 0) > 0)) return undefined;
+    if (reminded || jobs.size === 0 || shouldSuppress?.()) return undefined;
     reminded = true;
     const views = jobs.list();
     const running = views.filter((v) => v.status === "running").length;
