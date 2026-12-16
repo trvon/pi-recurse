@@ -236,6 +236,8 @@ export interface ToolDeps {
   depth: number;
   /** Runs an rlm_query child; injected so tests do not start real sessions. */
   runChild: (req: ChildRequest) => Promise<ChildResult>;
+  /** Optional UI status hook for background jobs and in-flight advisor reviews. */
+  onActivity?: (change: "jobs" | "advise_start" | "advise_end") => void;
 }
 
 /** A short job label from a prompt or task. */
@@ -472,6 +474,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
     outputSchema: Type.Object({ done: Type.Array(JobViewOutput), pending: Type.Array(JobViewOutput) }),
     async execute(_id, p, signal) {
       const r = await jobs.wait(p.jobs, { timeoutMs: p.timeout_ms ?? 300_000, any: p.any, signal });
+      deps.onActivity?.("jobs");
       // SAFETY: job views contain only JSON fields.
       const value = r as unknown as Json;
       const failed = r.done.filter((d) => d.error !== undefined).length;
@@ -522,7 +525,13 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
           if (e.text === undefined || !e.file) return selectText(store, e);
           return { label: `${e.file} (pasted)`, text: selectText(store, { ...e, file: undefined }).text };
         });
-        const r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
+        deps.onActivity?.("advise_start");
+        let r: Awaited<ReturnType<Advisor["review"]>>;
+        try {
+          r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
+        } finally {
+          deps.onActivity?.("advise_end");
+        }
         const action =
           r.verdict === "approve"
             ? undefined
