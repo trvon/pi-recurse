@@ -5,6 +5,7 @@ import { describeConfig, loadConfig } from "./config.js";
 import { createLoopHarnessState, guideModel } from "./guide.js";
 import { HandleStore } from "./handles.js";
 import { type JobEvent, JobStore } from "./jobs.js";
+import { registerSubagentsRpc, type SubagentSessionContext } from "./subagents-rpc.js";
 import { registerJobReminder, registerTools, restoreStructuredResults } from "./tools.js";
 import { Worker } from "./worker.js";
 
@@ -14,6 +15,7 @@ export { CONFIG_FILE, configPaths, DEFAULTS, describeConfig, loadConfig, parseMo
 export { createLoopHarnessState, isIntermediateLoopWake, NOT_WORK } from "./guide.js";
 export { HandleStore } from "./handles.js";
 export { type JobEvent, type JobEventKind, JobStore, MAX_JOBS } from "./jobs.js";
+export { registerSubagentsRpc, SUBAGENTS_V2, type SubagentSessionContext, type SubagentsRpcDeps, type SubagentsRpcHandle } from "./subagents-rpc.js";
 export { advisorGuideline, registerJobReminder, registerTools, restoreStructuredResults, steeringGuideline } from "./tools.js";
 export { isLocalModel, Worker } from "./worker.js";
 
@@ -35,23 +37,45 @@ export default function piRecurse(pi: ExtensionAPI): void {
   const worker = new Worker(config);
   const advisor = createAdvisor(config);
   const loopState = createLoopHarnessState(pi);
+  let latestCtx: SubagentSessionContext | undefined;
+  const captureCtx = (ctx: unknown) => {
+    const c = ctx as Partial<SubagentSessionContext> | undefined;
+    if (c && typeof c.cwd === "string" && c.modelRegistry) {
+      latestCtx = { cwd: c.cwd, model: c.model, modelRegistry: c.modelRegistry };
+    }
+  };
   // Consume any queued pi-loop wake before job-reminder or review-tracker hooks inspect it.
-  pi.on("before_agent_start", () => loopState.beginRun());
+  pi.on("before_agent_start", (_event, ctx) => {
+    captureCtx(ctx);
+    loopState.beginRun();
+  });
+  pi.on("turn_start", (_event, ctx) => captureCtx(ctx));
   const register = (api: ExtensionAPI, depth: number, view: HandleStore, jobs: JobStore, suppress?: () => boolean): void => {
     registerTools(api, { store: view, worker, advisor, config, depth, jobs, runChild: (req) => runChild(req, { store: req.store, worker, config, register }) });
     registerJobReminder(api, jobs, config.exposure === "direct" ? "rlm_wait" : "tools.rlm_wait", suppress);
   };
   const jobs = new JobStore("j", (event) => emitJobEvent(pi, event));
   register(pi, 0, store, jobs, () => loopState.suppressSettleHooks());
+  const subagentsRpc = registerSubagentsRpc(pi, {
+    store,
+    worker,
+    config,
+    getContext: () => latestCtx,
+    runChild: (req) => runChild(req, { store: req.store, worker, config, register }),
+  });
   restoreStructuredResults(pi);
   // background jobs never outlive the session that started them
   pi.on("session_shutdown", () => {
+    latestCtx = undefined;
     loopState.reset();
+    subagentsRpc.dispose();
     jobs.dispose();
   });
   // session switches isolate handles and background jobs across sessions (matching pi-loop)
-  pi.on("session_switch" as never, () => {
+  pi.on("session_switch" as never, (_event: unknown, ctx: unknown) => {
+    captureCtx(ctx);
     loopState.reset();
+    subagentsRpc.reset();
     jobs.reset();
     store.clear();
   });
@@ -62,7 +86,9 @@ export default function piRecurse(pi: ExtensionAPI): void {
 
   let warned = false;
   pi.on("session_start", (_event, ctx) => {
+    captureCtx(ctx);
     loopState.reset();
+    void subagentsRpc.activate();
     if (warned || warnings.length === 0) return;
     warned = true;
     try {

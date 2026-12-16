@@ -27,6 +27,8 @@ export interface ChildRequest {
   model: unknown;
   /** The parent's registry, for the providers its extensions added. */
   modelRegistry?: ModelRegistry;
+  /** Optional per-call turn cap overriding config.childMaxTurns. */
+  maxTurns?: number;
   signal?: AbortSignal;
 }
 
@@ -109,8 +111,9 @@ export async function runChild(req: ChildRequest, deps: ChildDeps): Promise<Chil
     }
     session = created.session;
     let turns = 0;
+    const maxTurns = req.maxTurns ?? deps.config.childMaxTurns;
     unsubscribe = session.subscribe((event) => {
-      if (event.type === "turn_start" && ++turns > deps.config.childMaxTurns) stop(`rlm_query exceeded childMaxTurns (${deps.config.childMaxTurns})`);
+      if (event.type === "turn_start" && ++turns > maxTurns) stop(`rlm_query exceeded childMaxTurns (${maxTurns})`);
     });
     await session.bindExtensions({});
     if (stopped) throw stopped;
