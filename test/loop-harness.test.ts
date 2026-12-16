@@ -16,6 +16,7 @@ function createHarness(file?: object) {
   const emitted: { channel: string; data: unknown }[] = [];
   const tools = new Map<string, { name: string; execute: (...args: unknown[]) => Promise<unknown> }>();
   const notifications: { text: string; level: string }[] = [];
+  const statuses: (string | undefined)[] = [];
   const pi = {
     registerTool: (t: { name: string; execute: (...args: unknown[]) => Promise<unknown> }) => tools.set(t.name, t),
     getAllTools: () => [...tools.values()],
@@ -37,7 +38,12 @@ function createHarness(file?: object) {
       find: () => ({ provider: "local", id: "small" }),
       streamSimple: () => ({ result: async () => ({ content: [{ type: "text", text: "ok" }], stopReason: "stop" }) }),
     },
-    ui: { notify: (text: string, level: string) => notifications.push({ text, level }) },
+    ui: {
+      notify: (text: string, level: string) => notifications.push({ text, level }),
+      setStatus: (key: string, text: string | undefined) => {
+        if (key === "recurse") statuses.push(text);
+      },
+    },
   };
   const emitHook = (name: string, event: unknown = {}) => {
     let result: unknown;
@@ -50,7 +56,7 @@ function createHarness(file?: object) {
   const emitBus = (channel: string, data: unknown) => {
     (pi as unknown as { events: { emit: (c: string, d: unknown) => void } }).events.emit(channel, data);
   };
-  return { tools, emitted, notifications, ctx, emitHook, emitBus };
+  return { tools, emitted, notifications, statuses, ctx, emitHook, emitBus };
 }
 
 describe("pi-loop harness integration", () => {
@@ -151,6 +157,19 @@ describe("pi-loop harness integration", () => {
     await h.tools.get("llm_query")!.execute("6", { prompt: "after", background: true }, undefined, undefined, h.ctx);
     await new Promise((r) => setTimeout(r, 10));
     expect(h.emitted.filter((e) => e.channel === "rlm:job:done")).toHaveLength(2);
+    h.emitHook("session_shutdown", {});
+  });
+
+  it("updates the status bar for background jobs and clears after rlm_wait or session_switch", async () => {
+    const h = createHarness();
+    h.emitHook("session_start", {});
+    await h.tools.get("llm_query")!.execute("1", { prompt: "hi", background: true }, undefined, undefined, h.ctx);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(h.statuses).toContain("⟳ rlm 1 running");
+    expect(h.statuses).toContain("✓ rlm 1 ready");
+
+    await h.tools.get("rlm_wait")!.execute("2", { timeout_ms: 1000 }, undefined, undefined, h.ctx);
+    expect(h.statuses.at(-1)).toBeUndefined();
     h.emitHook("session_shutdown", {});
   });
 
