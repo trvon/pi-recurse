@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.7](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.6...pi-recurse-v0.1.7) (2026-12-16)
+
+
+### Features
+
+* implement SUBAGENTS_RPC v2 provider for pi-loop orchestration ([44c0456](https://github.com/trvon/pi-recurse/commit/44c0456f4cf76e976792d36e0c19e0ca0af2f5f9))
+* implement SUBAGENTS_RPC v2 provider for pi-loop orchestration ([ade12a9](https://github.com/trvon/pi-recurse/commit/ade12a92adfb05749ff5cbd9d1ad578ab28de374))
+* integrate with pi-loop harness wakes, job events, and session switches ([7439e75](https://github.com/trvon/pi-recurse/commit/7439e75dd807e60524f10e4e4ff70c07dc7884ef))
+* integrate with pi-loop harness wakes, job events, and session switches ([3b35544](https://github.com/trvon/pi-recurse/commit/3b355445d732ad98d9dbd544305420d87339f63a))
+
 ## [0.1.6](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.5...pi-recurse-v0.1.6) (2026-12-15)
 
 
