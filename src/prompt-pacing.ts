@@ -62,7 +62,9 @@ export function isInputSizeError(error: unknown): boolean {
   const excludedStatuses = [401, 403, 408, 429, 499, 500, 502, 503, 504];
   const status = typeof details?.status === "number" ? details.status : details?.statusCode;
   if (excludedStatuses.includes(typeof status === "number" ? status : -1)) return false;
-  const textualHttpStatus = /\bhttp(?:(?:\/\d(?:\.\d)?)|(?:\s+error))?\s+(\d{3})\b/.exec(message);
+  const textualHttpStatus = /\bhttp\/\d(?:\.\d)?\s+(\d{3})\b/.exec(message) ??
+    /\bhttp error\s+(\d{3})\b/.exec(message) ??
+    /\bhttp\s+(\d{3})\b/.exec(message);
   if (textualHttpStatus && excludedStatuses.includes(Number(textualHttpStatus[1]))) return false;
   const wrappedStatus = /\bstatus(?: code)?\s*[:=]?\s*(\d{3})\b/.exec(message);
   if (wrappedStatus && excludedStatuses.includes(Number(wrappedStatus[1]))) return false;
