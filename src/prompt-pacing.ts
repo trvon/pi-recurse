@@ -51,6 +51,20 @@ export function requestChars(prompt: string, context?: string): number {
  * Provider-confirmed input-size failures only. Deliberately excludes generic "too large", output
  * limits, rate/overload/auth failures, and task-specific errors.
  */
+function statusAfterLabel(message: string, label: string): number | undefined {
+  const labelIndex = message.indexOf(label);
+  if (labelIndex < 0) return undefined;
+  let cursor = labelIndex + label.length;
+  while (cursor < message.length && " \t\r\n".includes(message[cursor]!)) cursor++;
+  if (message[cursor] === ":" || message[cursor] === "=") cursor++;
+  while (cursor < message.length && " \t\r\n".includes(message[cursor]!)) cursor++;
+  const digits = message.slice(cursor, cursor + 3);
+  if (digits.length !== 3 || [...digits].some((char) => char < "0" || char > "9")) return undefined;
+  const next = message[cursor + 3];
+  if (next !== undefined && next >= "0" && next <= "9") return undefined;
+  return Number(digits);
+}
+
 export function isInputSizeError(error: unknown): boolean {
   let raw: string;
   if (error instanceof Error) raw = error.message;
@@ -66,8 +80,8 @@ export function isInputSizeError(error: unknown): boolean {
     /\bhttp error\s+(\d{3})\b/.exec(message) ??
     /\bhttp\s+(\d{3})\b/.exec(message);
   if (textualHttpStatus && excludedStatuses.includes(Number(textualHttpStatus[1]))) return false;
-  const wrappedStatus = /\bstatus(?: code)?\s*[:=]?\s*(\d{3})\b/.exec(message);
-  if (wrappedStatus && excludedStatuses.includes(Number(wrappedStatus[1]))) return false;
+  const wrappedStatus = statusAfterLabel(message, "status code") ?? statusAfterLabel(message, "status");
+  if (wrappedStatus !== undefined && excludedStatuses.includes(wrappedStatus)) return false;
   const bareStatus = /(?:^\s*|\bfailed:\s*)(\d{3})\b/.exec(message);
   if (bareStatus && excludedStatuses.includes(Number(bareStatus[1]))) return false;
   if (
