@@ -124,7 +124,7 @@ describe("rlm_advise", () => {
   });
 
   it("has its own budget and prompt limit", async () => {
-    const { call, worker } = setup({ advisorMaxCalls: 1, maxPromptChars: 1000, advisorMaxPromptChars: 5000 });
+    const { call, worker } = setup({ promptPacing: "adaptive", advisorMaxCalls: 1, maxPromptChars: 1000, advisorMaxPromptChars: 5000 });
     await expect(call("rlm_advise", { task: "t", work: "w".repeat(6000) })).rejects.toThrow(/limit is 5000/);
     expect((await call("rlm_advise", { task: "t", work: "w".repeat(2000) })).calls_left).toBe(0);
     await expect(call("rlm_advise", { task: "t", work: "w" })).rejects.toThrow(/rlm_advise budget of 1 .*advisorMaxCalls/);

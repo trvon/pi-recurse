@@ -11,10 +11,20 @@ import { Worker } from "./worker.js";
 
 export { Advisor, createAdvisor } from "./advisor.js";
 export { CHILD_EXCLUDED_TOOLS, childPrompt, runChild } from "./child.js";
-export { CONFIG_FILE, configPaths, DEFAULTS, describeConfig, loadConfig, parseModelSpec, resolveConfig } from "./config.js";
+export { CONFIG_FILE, configPaths, DEFAULTS, describeConfig, loadConfig, type PromptPacing, parseModelSpec, type RecurseConfig, type RecurseConfigFile, resolveConfig } from "./config.js";
 export { createLoopHarnessState, isIntermediateLoopWake, NOT_WORK } from "./guide.js";
 export { HandleStore } from "./handles.js";
 export { type JobEvent, type JobEventKind, JobStore, MAX_JOBS } from "./jobs.js";
+export {
+  AdaptivePacingController,
+  isInputSizeError,
+  type PromptContextPart,
+  type PromptPacingTelemetry,
+  partitionContext,
+  reassembleParts,
+  renderPrompt,
+  requestChars,
+} from "./prompt-pacing.js";
 export { registerSubagentsRpc, SUBAGENTS_V2, type SubagentSessionContext, type SubagentsRpcDeps, type SubagentsRpcHandle } from "./subagents-rpc.js";
 export { advisorGuideline, registerJobReminder, registerTools, restoreStructuredResults, steeringGuideline } from "./tools.js";
 export { isLocalModel, Worker } from "./worker.js";
