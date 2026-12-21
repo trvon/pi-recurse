@@ -57,7 +57,7 @@ return await tools.rlm_advise({
 ## What it provides
 
 - In-memory handle store for files, globs, and literal text with regex search, line/char slicing, and `.gitignore`-style excludes
-- Single and batched worker queries (`llm_query`, `llm_query_batched`) with bounded concurrency, prompt limits, and explicit truncation/empty status
+- Single and batched worker queries (`llm_query`, `llm_query_batched`) with fixed or adaptive prompt pacing, bounded concurrency, and explicit truncation/empty status
 - Bounded, read-only recursive child sessions (`rlm_query`) with scoped handle views and per-depth concurrency limits
 - Session-scoped background jobs (`background: true`, `rlm_wait`, `rlm_jobs`) with automatic cleanup on session end
 - Top-level advisor review (`rlm_advise`) with verdict-last parsing (`approve`, `revise`, `unclear`) and automatic steering reminders
@@ -111,7 +111,11 @@ Every key is optional. Invalid values and unknown keys warn on startup and keep 
 | `workerThinking` | `"off"` | Worker reasoning: `off`, `minimal`, `low`, `medium`, `high`. |
 | `workerTemperature` | `0` | Worker sampling temperature (`0` to `2`). |
 | `maxCalls` | `null` (unlimited) | Optional worker-query cap per Pi process, including children. |
-| `maxPromptChars` | `200000` | Maximum worker prompt length (context, wrapper, and prompt). |
+| `maxPromptChars` | `200000` | Absolute maximum physical worker prompt length (context, wrapper, and prompt). |
+| `promptPacing` | `"fixed"` | `"fixed"` makes one physical call. `"adaptive"` partitions oversized context and synthesizes results. |
+| `adaptiveMinPromptChars` | `1000` | Smallest adaptive request window after a provider input-size rejection. Must not exceed `maxPromptChars`. |
+| `adaptiveMaxCalls` | `16` | Physical-call budget for one adaptive `llm_query` operation (`2` to `256`). |
+| `adaptiveMaxDepth` | `4` | Maximum adaptive synthesis rounds (`1` to `8`). |
 | `maxLoadBytes` | `67108864` (64 MiB) | Maximum input bytes per `rlm_load`. |
 | `maxLoadFiles` | `5000` | Maximum files per `rlm_load`. |
 | `exposure` | `"codemode"` | Set `"direct"` to expose tools directly in addition to codemode. |

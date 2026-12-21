@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ToolExposure } from "@earendil-works/pi-coding-agent";
 
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
+export type PromptPacing = "fixed" | "adaptive";
 
 export interface RecurseConfig {
   /** Worker model as "provider/model". Unset: the session's current model. */
@@ -26,8 +27,16 @@ export interface RecurseConfig {
   workerTemperature: number;
   /** Optional llm_query cap per process; unset means unlimited. */
   maxCalls: number | undefined;
-  /** Largest prompt (context + question) sent in one sub-query, in characters. */
+  /** Largest prompt (context + question) sent in one physical sub-query, in characters. */
   maxPromptChars: number;
+  /** Fixed preserves one-call behavior; adaptive partitions and synthesizes oversized context. */
+  promptPacing: PromptPacing;
+  /** Smallest adaptive request window after provider-confirmed input-size rejection. */
+  adaptiveMinPromptChars: number;
+  /** Physical-call budget for one adaptive public query operation. */
+  adaptiveMaxCalls: number;
+  /** Maximum hierarchical synthesis rounds for one adaptive operation. */
+  adaptiveMaxDepth: number;
   /** Largest total size one rlm_load may read, in bytes. */
   maxLoadBytes: number;
   /** Most files one rlm_load may read. */
@@ -71,6 +80,10 @@ export interface RecurseConfigFile {
   workerTemperature?: number;
   maxCalls?: number | null;
   maxPromptChars?: number;
+  promptPacing?: PromptPacing;
+  adaptiveMinPromptChars?: number;
+  adaptiveMaxCalls?: number;
+  adaptiveMaxDepth?: number;
   maxLoadBytes?: number;
   maxLoadFiles?: number;
   exposure?: "codemode" | "direct";
@@ -107,6 +120,10 @@ export const DEFAULTS: RecurseConfig = {
   workerTemperature: 0,
   maxCalls: undefined,
   maxPromptChars: 200_000,
+  promptPacing: "fixed",
+  adaptiveMinPromptChars: 1000,
+  adaptiveMaxCalls: 16,
+  adaptiveMaxDepth: 4,
   maxLoadBytes: 64 * 1024 * 1024,
   maxLoadFiles: 5000,
   exposure: "codemode",
@@ -135,6 +152,9 @@ const INTEGERS = {
   advisorMaxTokens: 1,
   advisorMaxPromptChars: 1000,
   maxPromptChars: 1000,
+  adaptiveMinPromptChars: 1000,
+  adaptiveMaxCalls: 2,
+  adaptiveMaxDepth: 1,
   maxLoadBytes: 1024,
   maxLoadFiles: 1,
   maxDepth: 0,
@@ -142,6 +162,11 @@ const INTEGERS = {
 } as const satisfies Partial<Record<keyof RecurseConfigFile, number>>;
 
 /** setTimeout fires at once for longer delays. */
+const INTEGER_MAXIMUMS: Partial<Record<keyof RecurseConfigFile, number>> = {
+  adaptiveMaxCalls: 256,
+  adaptiveMaxDepth: 8,
+};
+
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 export function parseModelSpec(spec: string | undefined | null): { provider: string; model: string } | undefined {
@@ -172,14 +197,15 @@ export function resolveConfig(layers: { source: string; data: unknown }[]): Load
       continue;
     }
     const raw = data as Record<string, unknown>;
+    const before = { ...config };
     const bad = (key: string, why: string) => warnings.push(`${source}: ${key} ${why}; ignored`);
     for (const key of Object.keys(raw)) {
       const value = raw[key];
       if (Object.hasOwn(INTEGERS, key)) {
         const min = INTEGERS[key as keyof typeof INTEGERS];
-        const max = key === "childTimeoutMs" ? MAX_TIMEOUT_MS : Number.MAX_SAFE_INTEGER;
+        const max = key === "childTimeoutMs" ? MAX_TIMEOUT_MS : (INTEGER_MAXIMUMS[key as keyof RecurseConfigFile] ?? Number.MAX_SAFE_INTEGER);
         if (typeof value === "number" && Number.isInteger(value) && value >= min && value <= max) config[key as keyof typeof INTEGERS] = value;
-        else bad(key, key === "childTimeoutMs" ? `must be an integer from ${min} to ${max}` : `must be an integer >= ${min}`);
+        else bad(key, max < Number.MAX_SAFE_INTEGER ? `must be an integer from ${min} to ${max}` : `must be an integer >= ${min}`);
       } else if (key === "worker" || key === "childModel") {
         const target = key === "worker" ? "worker" : "child";
         if (value === null) config[target] = undefined;
@@ -196,6 +222,9 @@ export function resolveConfig(layers: { source: string; data: unknown }[]): Load
       } else if (key === "exposure") {
         if (value === "codemode" || value === "direct") config.exposure = value;
         else bad(key, 'must be "codemode" or "direct"');
+      } else if (key === "promptPacing") {
+        if (value === "fixed" || value === "adaptive") config.promptPacing = value;
+        else bad(key, 'must be "fixed" or "adaptive"');
       } else if (key === "steer" || key === "preferLocalSessionModel") {
         if (typeof value === "boolean") config[key] = value;
         else bad(key, "must be true or false");
@@ -211,6 +240,16 @@ export function resolveConfig(layers: { source: string; data: unknown }[]): Load
         else bad(key, "must be a finite number between 0 and 2");
       } else if (key !== "$schema") {
         warnings.push(`${source}: unknown key "${key}"; ignored`);
+      }
+    }
+    if (config.adaptiveMinPromptChars > config.maxPromptChars) {
+      if (Object.hasOwn(raw, "adaptiveMinPromptChars")) {
+        config.adaptiveMinPromptChars = before.adaptiveMinPromptChars;
+        bad("adaptiveMinPromptChars", "must not exceed maxPromptChars");
+      }
+      if (config.adaptiveMinPromptChars > config.maxPromptChars && Object.hasOwn(raw, "maxPromptChars")) {
+        config.maxPromptChars = before.maxPromptChars;
+        bad("maxPromptChars", "must be >= adaptiveMinPromptChars");
       }
     }
   }
@@ -254,6 +293,10 @@ export function describeConfig(config: RecurseConfig): RecurseConfigFile {
     workerTemperature: config.workerTemperature,
     maxCalls: config.maxCalls ?? null,
     maxPromptChars: config.maxPromptChars,
+    promptPacing: config.promptPacing,
+    adaptiveMinPromptChars: config.adaptiveMinPromptChars,
+    adaptiveMaxCalls: config.adaptiveMaxCalls,
+    adaptiveMaxDepth: config.adaptiveMaxDepth,
     maxLoadBytes: config.maxLoadBytes,
     maxLoadFiles: config.maxLoadFiles,
     exposure: config.exposure === "direct" ? "direct" : "codemode",

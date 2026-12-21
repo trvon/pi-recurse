@@ -79,6 +79,8 @@ export class Advisor {
         workerMaxTokens: config.advisorMaxTokens,
         maxCalls: config.advisorMaxCalls,
         maxPromptChars: config.advisorMaxPromptChars,
+        // Reviews remain one fixed physical call even when worker prompt pacing is adaptive.
+        promptPacing: "fixed",
       },
       { tool: "rlm_advise", budgetKey: "advisorMaxCalls", promptLimitKey: "advisorMaxPromptChars", label: "advisor", temperature: undefined },
     );

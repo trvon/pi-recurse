@@ -2,6 +2,18 @@ import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { RecurseConfig, ThinkingLevel } from "./config.js";
 import { parseModelSpec } from "./config.js";
 import { Limiter } from "./limiter.js";
+import {
+  AdaptivePacingController,
+  isInputSizeError,
+  type PromptContextChunk,
+  type PromptContextPart,
+  type PromptPacingTelemetry,
+  partitionContext,
+  progressMeasure,
+  renderContextChunks,
+  renderPrompt,
+  requestChars,
+} from "./prompt-pacing.js";
 
 /** The parts of pi's model registry this extension uses. */
 export interface ModelRuntime {
@@ -34,6 +46,8 @@ export interface QueryInput {
   prompt: string;
   /** Text inserted before the prompt as context. */
   context?: string;
+  /** Structural source parts used only by adaptive partitioning; context remains the fixed-mode payload. */
+  contextParts?: PromptContextPart[];
   system?: string;
   model?: string;
   maxTokens?: number;
@@ -47,8 +61,10 @@ export interface QueryResult {
   stopReason: string;
   truncated: boolean;
   empty: boolean;
-  /** Wall time including limiter queueing. */
+  /** Wall time including limiter queueing and all adaptive physical calls. */
   durationMs: number;
+  /** Present only in adaptive mode; fixed output remains byte-for-byte compatible. */
+  pacing?: PromptPacingTelemetry;
 }
 
 /**
@@ -83,6 +99,102 @@ export interface WorkerRole {
   label: string;
   /** undefined leaves the provider's default; some reasoning models reject any other. */
   temperature: number | undefined;
+}
+
+interface ResolvedModel {
+  model: unknown;
+  name: string;
+}
+
+class ProviderResponseError extends Error {
+  constructor(readonly stopReason: string, message: string) {
+    super(message);
+  }
+}
+
+class InputSizeRejection extends Error {
+  constructor(readonly attemptedChars: number, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+const SYNTHESIS_PREFIX =
+  "Synthesize the partial worker results into one answer to the original task. Use only the supplied results. " +
+  "Preserve source paths, exact quotes, and repeated occurrences unless the original task explicitly requests deduplication. " +
+  "Follow the original task's required output format. " +
+  "When the partial results contain no answer, use the original task's requested empty or no-match representation.\n\nOriginal task:\n";
+
+function synthesisPrompt(original: string): string {
+  return `${SYNTHESIS_PREFIX}${original}`;
+}
+
+function forbidsEmptyResult(prompt: string): boolean {
+  const directive = String.raw`(?:return|use|respond with|produce)\s+(?:(?:an?\s+)?empty (?:string|output)|["']{2})`;
+  const explicit = /\b(?:(?:do not|don't|must not|mustn't|should not|shouldn't|may not|cannot|can't)\s+(?:(?:ever|under any circumstances)\s+)?(?:return|use|respond with|produce)|not (?:allowed|permitted) to\s+(?:return|use|respond with|produce))\s+(?:(?:an?\s+)?empty (?:string|output)|["']{2})/i;
+  const neverDirect = /\bnever\s+(?:(?:(?:should|must|may|can)\s+you\s+(?:ever\s+)?)|(?:(?:ever|under (?:any|no) circumstances)\s+)?)(?:return|use|respond with|produce)\s+(?:(?:an?\s+)?empty (?:string|output)|["']{2})/i;
+  const parentheticalProhibition = /\b(?:never|do not|don't|must not|mustn't|should not|shouldn't|may not|cannot|can't|not (?:allowed|permitted)(?: to)?)\s*(?:ever\s*)?(?:,|—|–|\()\s*[^,—–()\n]{1,60}(?:,|—|–|\))\s*(?:(?:should|must|may|can)\s+)?(?:you\s+)?(?:ever\s+)?(?:to\s+)?(?:return|use|respond with|produce)\s+(?:(?:an?\s+)?empty (?:string|output)|["']{2})/i;
+  const invertedParenthetical = /\bnever\s+(?:should|must|may|can)\s+you(?:\s+ever)?\s*(?:,|—|–|\()\s*[^,—–()\n]{1,60}(?:,|—|–|\))\s*(?:ever\s+)?(?:return|use|respond with|produce)\s+(?:(?:an?\s+)?empty (?:string|output)|["']{2})/i;
+  const precedingNegation = new RegExp(String.raw`\bno circumstances\b[^,.!?;\n]{0,100}\b${directive}`, "i");
+  return explicit.test(prompt) || neverDirect.test(prompt) || parentheticalProhibition.test(prompt) || invertedParenthetical.test(prompt) || precedingNegation.test(prompt);
+}
+
+function allowsEmptyResult(prompt: string): boolean {
+  const emptyContract = /\b(?:return|use|respond with|produce)\s+(?:(?:an?\s+)?empty (?:string|output)|["']{2})/i;
+  return emptyContract.test(prompt) && !forbidsEmptyResult(prompt);
+}
+
+function groupLabel(parts: readonly PromptContextPart[], index: number): string {
+  const compact = (label: string) => (label.length > 120 ? `…${label.slice(-119)}` : label);
+  const labels = [...new Set(parts.map((part) => compact(part.label)))];
+  const joined = labels.slice(0, 3).join(", ");
+  return labels.length > 3 ? `${joined}, +${labels.length - 3} more [group ${index + 1}]` : `${joined || "context"} [group ${index + 1}]`;
+}
+
+interface UsageAccumulator {
+  input: number;
+  output: number;
+  inputComplete: boolean;
+  outputComplete: boolean;
+}
+
+function recordUsageFields(usage: UsageAccumulator, fields: { input?: number; output?: number } | undefined): void {
+  if (fields?.input === undefined) usage.inputComplete = false;
+  else usage.input += fields.input;
+  if (fields?.output === undefined) usage.outputComplete = false;
+  else usage.output += fields.output;
+}
+
+function recordUsage(usage: UsageAccumulator, message: WorkerMessage): void {
+  recordUsageFields(usage, message.usage);
+}
+
+function usageValue(usage: UsageAccumulator, key: "input" | "output"): number | undefined {
+  return usage[key === "input" ? "inputComplete" : "outputComplete"] ? usage[key] : undefined;
+}
+
+function chunksToParts(chunks: readonly PromptContextChunk[]): PromptContextPart[] {
+  const parts: PromptContextPart[] = [];
+  let priorIndex: number | undefined;
+  for (const chunk of chunks) {
+    const prior = parts.at(-1);
+    if (prior && priorIndex === chunk.partIndex && prior.label === chunk.label && prior.kind === chunk.kind) {
+      prior.text += chunk.text;
+      continue;
+    }
+    const part: PromptContextPart = { label: chunk.label, text: chunk.text, kind: chunk.kind };
+    if (chunk.framed) part.framed = true;
+    if (chunk.framed && (chunk.continuation || chunk.chunkIndex > 0)) part.continuation = true;
+    if (chunk.lineage) part.lineage = chunk.lineage;
+    else if (chunk.chunkCount > 1) part.lineage = `remaining from part ${chunk.chunkIndex + 1}/${chunk.chunkCount}`;
+    parts.push(part);
+    priorIndex = chunk.partIndex;
+  }
+  return parts;
+}
+
+interface StageOutput {
+  result: QueryResult;
+  label: string;
 }
 
 export class Worker {
@@ -128,7 +240,7 @@ export class Worker {
    */
   resolveModel(
     runtime: ModelRuntime, sessionModel: unknown, override?: string, configured: RecurseConfig["worker"] = this.config.worker,
-  ): { model: unknown; name: string } {
+  ): ResolvedModel {
     const parsed = override ? parseModelSpec(override) : undefined;
     if (override && !parsed) throw new Error(`model "${override}" must look like "provider/model"`);
     const preferSession = !parsed && this.config.preferLocalSessionModel && sessionModel !== undefined && isLocalModel(sessionModel);
@@ -144,7 +256,7 @@ export class Worker {
   }
 
   buildPrompt(input: QueryInput): string {
-    const prompt = input.context === undefined ? input.prompt : `<context>\n${input.context}\n</context>\n\n${input.prompt}`;
+    const prompt = renderPrompt(input.prompt, input.context);
     if (prompt.length > this.config.maxPromptChars) {
       const hint =
         this.role.tool === "rlm_advise"
@@ -155,43 +267,298 @@ export class Worker {
     return prompt;
   }
 
-  async query(runtime: ModelRuntime, sessionModel: unknown, input: QueryInput, signal?: AbortSignal): Promise<QueryResult> {
+  private async physicalQuery(
+    runtime: ModelRuntime,
+    resolved: ResolvedModel,
+    input: QueryInput,
+    prompt: string,
+    signal?: AbortSignal,
+    pacing?: AdaptivePacingController,
+    usage?: UsageAccumulator,
+  ): Promise<QueryResult> {
     const started = performance.now();
-    signal?.throwIfAborted();
-    const { model, name } = this.resolveModel(runtime, sessionModel, input.model);
-    const prompt = this.buildPrompt(input);
-    const message = await this.limiter.run(() => {
-      if (this.config.maxCalls !== undefined && this.calls >= this.config.maxCalls) {
-        throw new Error(`${this.role.tool} budget of ${this.config.maxCalls} calls is used up (${this.role.budgetKey} in pi-recurse.json)`);
+    let message: WorkerMessage;
+    try {
+      message = await this.limiter.run(() => {
+        if (this.config.maxCalls !== undefined && this.calls >= this.config.maxCalls) {
+          throw new Error(`${this.role.tool} budget of ${this.config.maxCalls} calls is used up (${this.role.budgetKey} in pi-recurse.json)`);
+        }
+        pacing?.reserveCall(this.role.tool);
+        this.calls++;
+        // completeSimple maps provider-neutral reasoning to the model's native options.
+        // "off" is represented by an absent reasoning level in Pi's simple API.
+        return runtime.completeSimple(
+          resolved.model,
+          {
+            systemPrompt: input.system ?? this.config.workerSystemPrompt,
+            messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+          },
+          {
+            signal,
+            maxTokens: input.maxTokens ?? this.config.workerMaxTokens,
+            reasoning: this.config.workerThinking === "off" ? undefined : this.config.workerThinking,
+            temperature: this.role.temperature,
+          },
+        );
+      }, signal);
+    } catch (error) {
+      if (usage) {
+        const thrownUsage = error && typeof error === "object"
+          ? (error as { usage?: { input?: number; output?: number } }).usage
+          : undefined;
+        recordUsageFields(usage, thrownUsage);
       }
-      this.calls++;
-      // completeSimple maps provider-neutral reasoning to the model's native options.
-      // "off" is represented by an absent reasoning level in Pi's simple API.
-      return runtime.completeSimple(
-        model,
-        {
-          systemPrompt: input.system ?? this.config.workerSystemPrompt,
-          messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-        },
-        {
-          signal,
-          maxTokens: input.maxTokens ?? this.config.workerMaxTokens,
-          reasoning: this.config.workerThinking === "off" ? undefined : this.config.workerThinking,
-          temperature: this.role.temperature,
-        },
-      );
-    }, signal);
+      throw error;
+    }
+    if (usage) recordUsage(usage, message);
     if (message.stopReason === "error" || message.stopReason === "aborted") {
-      throw new Error(`${this.role.label} ${name} failed: ${message.errorMessage ?? message.stopReason}`);
+      throw new ProviderResponseError(
+        message.stopReason,
+        `${this.role.label} ${resolved.name} failed: ${message.errorMessage ?? message.stopReason}`,
+      );
     }
     const text = message.content
-      .filter((c) => c.type === "text")
-      .map((c) => c.text ?? "")
+      .filter((content) => content.type === "text")
+      .map((content) => content.text ?? "")
       .join("");
     return {
-      text, model: name, inputTokens: message.usage?.input, outputTokens: message.usage?.output,
-      stopReason: message.stopReason ?? "unknown", truncated: message.stopReason === "length",
-      empty: text.trim().length === 0, durationMs: Math.round(performance.now() - started),
+      text,
+      model: resolved.name,
+      inputTokens: message.usage?.input,
+      outputTokens: message.usage?.output,
+      stopReason: message.stopReason ?? "unknown",
+      truncated: message.stopReason === "length",
+      empty: text.trim().length === 0,
+      durationMs: Math.round(performance.now() - started),
     };
+  }
+
+  private adaptiveFailure(reason: string): Error {
+    return new Error(`${this.role.tool} adaptive pacing could not complete: ${reason}`);
+  }
+
+  private async adaptiveCall(
+    runtime: ModelRuntime,
+    resolved: ResolvedModel,
+    base: QueryInput,
+    prompt: string,
+    context: string | undefined,
+    pacing: AdaptivePacingController,
+    usage: UsageAccumulator,
+    signal?: AbortSignal,
+  ): Promise<QueryResult> {
+    const rendered = renderPrompt(prompt, context);
+    if (rendered.length > this.config.maxPromptChars) {
+      throw this.adaptiveFailure(`a physical request would be ${rendered.length} chars, above maxPromptChars=${this.config.maxPromptChars}`);
+    }
+    try {
+      const result = await this.physicalQuery(runtime, resolved, { ...base, prompt, context, contextParts: undefined }, rendered, signal, pacing, usage);
+      pacing.accept(rendered.length);
+      return result;
+    } catch (error) {
+      if (signal?.aborted) signal.throwIfAborted();
+      if (isInputSizeError(error)) throw new InputSizeRejection(rendered.length, error);
+      throw error;
+    }
+  }
+
+  private resizeAfterRejection(pacing: AdaptivePacingController, rejection: InputSizeRejection): void {
+    if (!pacing.rejectInputSize(rejection.attemptedChars)) {
+      throw this.adaptiveFailure(
+        `provider rejected ${rejection.attemptedChars} input chars and the window cannot shrink below adaptiveMinPromptChars=${this.config.adaptiveMinPromptChars}`,
+      );
+    }
+  }
+
+  /** Process source parts without repeating successful groups after a later size rejection. */
+  private async processParts(
+    runtime: ModelRuntime,
+    resolved: ResolvedModel,
+    input: QueryInput,
+    prompt: string,
+    initial: PromptContextPart[],
+    stage: string,
+    pacing: AdaptivePacingController,
+    usage: UsageAccumulator,
+    signal?: AbortSignal,
+    requireSingleOutput = false,
+  ): Promise<StageOutput[]> {
+    const outputs: StageOutput[] = [];
+    let remaining = initial;
+    let ordinal = 0;
+    while (remaining.length > 0) {
+      signal?.throwIfAborted();
+      if (pacing.callsLeft === 0) pacing.reserveCall(this.role.tool);
+      const groups = partitionContext(remaining, prompt, pacing.window, pacing.callsLeft);
+      if (groups.length === 0) {
+        throw this.adaptiveFailure(
+          `no ${stage} partition fits the ${pacing.window}-character window and remaining adaptive call budget of ${pacing.callsLeft}`,
+        );
+      }
+      if (requireSingleOutput && outputs.length + groups.length !== 1) {
+        throw this.adaptiveFailure(`${stage} cannot produce one final result within adaptiveMaxDepth=${this.config.adaptiveMaxDepth}`);
+      }
+      if (outputs.length + groups.length > 1 && groups.length >= pacing.callsLeft) {
+        throw this.adaptiveFailure(
+          `${stage} needs ${groups.length} calls plus at least one synthesis call, but only ${pacing.callsLeft} adaptive calls remain`,
+        );
+      }
+      let resized = false;
+      let replanned = false;
+      for (let index = 0; index < groups.length; index++) {
+        signal?.throwIfAborted();
+        const group = groups[index] ?? [];
+        try {
+          pacing.recordPartition(1);
+          const windowBefore = pacing.window;
+          const result = await this.adaptiveCall(runtime, resolved, input, prompt, renderContextChunks(group), pacing, usage, signal);
+          const intermediate = outputs.length + groups.length > 1;
+          if (intermediate && result.truncated) {
+            throw this.adaptiveFailure(
+              `an intermediate ${stage} reply hit the output token limit; raise max_tokens or workerMaxTokens (input pacing is not retried for output truncation)`,
+            );
+          }
+          if (intermediate && result.empty && !allowsEmptyResult(input.prompt)) {
+            throw this.adaptiveFailure(`an intermediate ${stage} reply was empty`);
+          }
+          outputs.push({ result, label: groupLabel(group, ordinal++) });
+          const tail = groups.slice(index + 1).flat();
+          if (tail.length > 0 && pacing.window > windowBefore) {
+            remaining = chunksToParts(tail);
+            replanned = true;
+            break;
+          }
+        } catch (error) {
+          if (!(error instanceof InputSizeRejection)) throw error;
+          this.resizeAfterRejection(pacing, error);
+          remaining = chunksToParts(groups.slice(index).flat());
+          resized = true;
+          break;
+        }
+      }
+      if (!resized && !replanned) remaining = [];
+    }
+    return outputs;
+  }
+
+  private async synthesize(
+    runtime: ModelRuntime,
+    resolved: ResolvedModel,
+    input: QueryInput,
+    items: PromptContextPart[],
+    pacing: AdaptivePacingController,
+    usage: UsageAccumulator,
+    signal?: AbortSignal,
+  ): Promise<QueryResult> {
+    const prompt = synthesisPrompt(input.prompt);
+    let current = items;
+    for (let depth = 1; depth <= this.config.adaptiveMaxDepth; depth++) {
+      pacing.recordSynthesisDepth(depth);
+      const outputs = await this.processParts(
+        runtime, resolved, input, prompt, current, "synthesis", pacing, usage, signal,
+        depth === this.config.adaptiveMaxDepth,
+      );
+      if (outputs.length === 1 || (allowsEmptyResult(input.prompt) && outputs.every(({ result }) => result.empty))) {
+        const final = outputs[0]!.result;
+        if (final.empty && forbidsEmptyResult(input.prompt)) throw this.adaptiveFailure("the final synthesis reply was empty despite the original task forbidding empty output");
+        return final;
+      }
+      const next: PromptContextPart[] = outputs.map(({ result }, index) => {
+        if (result.truncated) {
+          throw this.adaptiveFailure("an intermediate synthesis reply hit the output token limit; raise max_tokens or workerMaxTokens (input pacing is not retried for output truncation)");
+        }
+        if (result.empty && !allowsEmptyResult(input.prompt)) throw this.adaptiveFailure("an intermediate synthesis reply was empty");
+        return { label: `synthesis depth ${depth}, group ${index + 1}`, text: result.text, kind: "result" };
+      });
+      if (progressMeasure(next) >= progressMeasure(current)) {
+        throw this.adaptiveFailure(`synthesis made no strict progress at depth ${depth}`);
+      }
+      current = next;
+    }
+    throw this.adaptiveFailure(`synthesis exceeded adaptiveMaxDepth=${this.config.adaptiveMaxDepth}`);
+  }
+
+  private async adaptiveQuery(runtime: ModelRuntime, sessionModel: unknown, input: QueryInput, signal?: AbortSignal): Promise<QueryResult> {
+    const started = performance.now();
+    const resolved = this.resolveModel(runtime, sessionModel, input.model);
+    const pacing = new AdaptivePacingController({
+      maxPromptChars: this.config.maxPromptChars,
+      minPromptChars: this.config.adaptiveMinPromptChars,
+      maxCalls: this.config.adaptiveMaxCalls,
+      maxDepth: this.config.adaptiveMaxDepth,
+    });
+    const usage: UsageAccumulator = { input: 0, output: 0, inputComplete: true, outputComplete: true };
+    try {
+      const fullChars = requestChars(input.prompt, input.context);
+      if (input.context === undefined && fullChars > this.config.maxPromptChars) {
+        throw this.adaptiveFailure(`the prompt is ${input.prompt.length} chars; maxPromptChars=${this.config.maxPromptChars} is an absolute cap`);
+      }
+      if (fullChars <= pacing.window) {
+        try {
+          const direct = await this.adaptiveCall(runtime, resolved, input, input.prompt, input.context, pacing, usage, signal);
+          if (direct.empty && forbidsEmptyResult(input.prompt)) {
+            throw this.adaptiveFailure("the direct reply was empty despite the original task forbidding empty output");
+          }
+          return {
+            ...direct,
+            inputTokens: usageValue(usage, "input"),
+            outputTokens: usageValue(usage, "output"),
+            durationMs: Math.round(performance.now() - started),
+            pacing: pacing.telemetry(),
+          };
+        } catch (error) {
+          if (!(error instanceof InputSizeRejection)) throw error;
+          this.resizeAfterRejection(pacing, error);
+        }
+      }
+      if (input.context === undefined) {
+        throw this.adaptiveFailure(`the prompt alone is ${fullChars} chars and does not fit the ${pacing.window}-character adaptive window`);
+      }
+      const synthesisBaseline = requestChars(synthesisPrompt(input.prompt), "");
+      if (synthesisBaseline > pacing.window) {
+        throw this.adaptiveFailure(
+          `the synthesis prompt baseline is ${synthesisBaseline} chars and cannot fit the ${pacing.window}-character adaptive window`,
+        );
+      }
+      const parts = input.contextParts?.length
+        ? input.contextParts
+        : [{ label: "context", text: input.context, kind: "literal" as const }];
+      const mapped = await this.processParts(runtime, resolved, input, input.prompt, parts, "context", pacing, usage, signal);
+      if (mapped.some(({ result: mappedResult }) => mappedResult.empty) && forbidsEmptyResult(input.prompt)) {
+        throw this.adaptiveFailure("a context reply was empty despite the original task forbidding empty output");
+      }
+      let result: QueryResult;
+      if (mapped.length === 1 || (allowsEmptyResult(input.prompt) && mapped.every(({ result: mappedResult }) => mappedResult.empty))) {
+        result = mapped[0]!.result;
+      } else {
+        const summaries = mapped.map(({ result: mappedResult, label }) => {
+          if (mappedResult.truncated) {
+            throw this.adaptiveFailure("an intermediate map reply hit the output token limit; raise max_tokens or workerMaxTokens (input pacing is not retried for output truncation)");
+          }
+          if (mappedResult.empty && !allowsEmptyResult(input.prompt)) throw this.adaptiveFailure("an intermediate map reply was empty");
+          return { label, text: mappedResult.text, kind: "result" as const };
+        });
+        result = await this.synthesize(runtime, resolved, input, summaries, pacing, usage, signal);
+      }
+      return {
+        ...result,
+        inputTokens: usageValue(usage, "input"),
+        outputTokens: usageValue(usage, "output"),
+        durationMs: Math.round(performance.now() - started),
+        pacing: pacing.telemetry(),
+      };
+    } finally {
+      pacing.close();
+    }
+  }
+
+  async query(runtime: ModelRuntime, sessionModel: unknown, input: QueryInput, signal?: AbortSignal): Promise<QueryResult> {
+    signal?.throwIfAborted();
+    if (this.config.promptPacing === "adaptive" && this.role.tool === "llm_query") {
+      return this.adaptiveQuery(runtime, sessionModel, input, signal);
+    }
+    const resolved = this.resolveModel(runtime, sessionModel, input.model);
+    const prompt = this.buildPrompt(input);
+    return this.physicalQuery(runtime, resolved, input, prompt, signal);
   }
 }

@@ -53,6 +53,7 @@ describe("configuration edge cases", () => {
   it("formats every effective setting, including direct exposure", () => {
     expect(describeConfig({ ...DEFAULTS, exposure: "direct" })).toEqual({
       worker: null, advisor: null, advisorThinking: "medium", advisorMaxTokens: 8192, advisorMaxCalls: null, advisorMaxPromptChars: 200_000, preferLocalSessionModel: true, workerSystemPrompt: WORKER_SYSTEM_PROMPT, childModel: null, concurrency: 2, maxCalls: null, maxPromptChars: 200_000,
+      promptPacing: "fixed", adaptiveMinPromptChars: 1000, adaptiveMaxCalls: 16, adaptiveMaxDepth: 4,
       maxLoadBytes: 67_108_864, maxLoadFiles: 5000, exposure: "direct", maxDepth: 2,
       childThinking: "low", childTimeoutMs: 600_000, steer: true,
       workerMaxTokens: 512, workerThinking: "off", workerTemperature: 0, childConcurrency: 1, childMaxTurns: 8,
@@ -64,6 +65,27 @@ describe("configuration edge cases", () => {
     expect(r.config).toEqual(DEFAULTS);
     expect(r.warnings).toEqual(["p: childTimeoutMs must be an integer from 1000 to 2147483647; ignored", 'p: unknown key "toString"; ignored']);
     expect(resolveConfig([{ source: "p", data: { childTimeoutMs: 2 ** 31 - 1 } }]).warnings).toEqual([]);
+  });
+
+  it("validates adaptive pacing settings and keeps fixed mode as the default", () => {
+    expect(DEFAULTS.promptPacing).toBe("fixed");
+    const valid = resolveConfig([{ source: "p", data: {
+      promptPacing: "adaptive", maxPromptChars: 8000, adaptiveMinPromptChars: 2000,
+      adaptiveMaxCalls: 32, adaptiveMaxDepth: 6,
+    } }]);
+    expect(valid.warnings).toEqual([]);
+    expect(describeConfig(valid.config)).toMatchObject({
+      promptPacing: "adaptive", adaptiveMinPromptChars: 2000, adaptiveMaxCalls: 32, adaptiveMaxDepth: 6,
+    });
+    const invalid = resolveConfig([{ source: "p", data: {
+      promptPacing: "aimd", adaptiveMinPromptChars: 9000, maxPromptChars: 8000,
+      adaptiveMaxCalls: 257, adaptiveMaxDepth: 9,
+    } }]);
+    expect(invalid.config).toEqual({ ...DEFAULTS, maxPromptChars: 8000 });
+    expect(invalid.warnings.join("\n")).toContain('promptPacing must be "fixed" or "adaptive"');
+    expect(invalid.warnings.join("\n")).toContain("adaptiveMinPromptChars must not exceed maxPromptChars");
+    expect(invalid.warnings.join("\n")).toContain("adaptiveMaxCalls must be an integer from 2 to 256");
+    expect(invalid.warnings.join("\n")).toContain("adaptiveMaxDepth must be an integer from 1 to 8");
   });
 
   it("validates the steering switch without changing it on invalid input", () => {

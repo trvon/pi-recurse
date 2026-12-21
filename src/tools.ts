@@ -5,6 +5,7 @@ import type { ChildRequest, ChildResult } from "./child.js";
 import type { RecurseConfig } from "./config.js";
 import { type HandleStore, lineSlice } from "./handles.js";
 import { errorText, type JobStore, type Json } from "./jobs.js";
+import type { PromptContextPart } from "./prompt-pacing.js";
 import { type ModelRuntime, type QueryInput, type QueryResult, type Worker, workerRuntime } from "./worker.js";
 
 function ok(value: Json, summary: string) {
@@ -45,9 +46,21 @@ const JobViewOutput = Type.Object({
   result: Type.Optional(Type.Unknown()), error: Type.Optional(Type.String()),
 });
 
+const PacingOutput = Type.Object({
+  mode: Type.Literal("adaptive"),
+  calls: Type.Number(),
+  retries: Type.Number(),
+  partitions: Type.Number(),
+  synthesis_depth: Type.Number(),
+  initial_window_chars: Type.Number(),
+  final_window_chars: Type.Number(),
+  rejection_boundary_chars: Type.Optional(Type.Number()),
+});
+
 const QueryFields = {
   text: Type.String(), model: Type.String(), input_tokens: Type.Optional(Type.Number()), output_tokens: Type.Optional(Type.Number()),
   stop_reason: Type.String(), truncated: Type.Boolean(), empty: Type.Boolean(), duration_ms: Type.Number(), error: Type.Optional(Type.String()),
+  pacing: Type.Optional(PacingOutput),
 };
 const QueryOutput = Type.Object(QueryFields);
 
@@ -57,6 +70,18 @@ function queryResult(r: QueryResult): { [key: string]: Json } {
   };
   if (r.inputTokens !== undefined) result.input_tokens = r.inputTokens;
   if (r.outputTokens !== undefined) result.output_tokens = r.outputTokens;
+  if (r.pacing) {
+    result.pacing = {
+      mode: r.pacing.mode,
+      calls: r.pacing.calls,
+      retries: r.pacing.retries,
+      partitions: r.pacing.partitions,
+      synthesis_depth: r.pacing.synthesisDepth,
+      initial_window_chars: r.pacing.initialWindowChars,
+      final_window_chars: r.pacing.finalWindowChars,
+      ...(r.pacing.rejectionBoundaryChars !== undefined ? { rejection_boundary_chars: r.pacing.rejectionBoundaryChars } : {}),
+    };
+  }
   if (r.empty && r.truncated) result.error = "Worker exhausted its output budget without an answer; reduce thinking or explicitly raise max_tokens. No automatic retry.";
   return result;
 }
@@ -220,8 +245,33 @@ export function selectText(store: HandleStore, p: Selector): { label: string; te
   return { label: source.path, text: source.text };
 }
 
+function structuralContext(store: HandleStore, p: QueryParamsT): { context: string; parts: PromptContextPart[] } | undefined {
+  if (!selects(p)) return undefined;
+  const selected = selectText(store, p);
+  if (p.text !== undefined) return { context: selected.text, parts: [{ label: selected.label, text: selected.text, kind: "literal" }] };
+  const id = store.resolve(p.handle);
+  const handle = store.get(id);
+  if (p.file || p.lines || p.chars || handle.files.length === 0) {
+    const kind = p.file && !p.lines && !p.chars ? "file" : "range";
+    return { context: selected.text, parts: [{ label: selected.label, text: selected.text, kind }] };
+  }
+  const parts = handle.files.map((file, index): PromptContextPart => {
+    const previous = handle.files[index - 1];
+    const start = previous ? previous.end + 1 : 0;
+    return { label: file.path, text: handle.text.slice(start, file.end + 1), kind: "file", framed: true };
+  });
+  return { context: selected.text, parts };
+}
+
 function toInput(store: HandleStore, p: QueryParamsT): QueryInput {
-  return { prompt: p.prompt, context: selects(p) ? selectText(store, p).text : undefined, system: p.system, model: p.model, maxTokens: p.max_tokens };
+  const selected = structuralContext(store, p);
+  return {
+    prompt: p.prompt,
+    ...(selected ? { context: selected.context, contextParts: selected.parts } : {}),
+    system: p.system,
+    model: p.model,
+    maxTokens: p.max_tokens,
+  };
 }
 
 export interface ToolDeps {
@@ -236,6 +286,8 @@ export interface ToolDeps {
   depth: number;
   /** Runs an rlm_query child; injected so tests do not start real sessions. */
   runChild: (req: ChildRequest) => Promise<ChildResult>;
+  /** Optional UI status hook for background jobs and in-flight advisor reviews. */
+  onActivity?: (change: "jobs" | "advise_start" | "advise_end") => void;
 }
 
 /** A short job label from a prompt or task. */
@@ -381,7 +433,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
     exposure,
     executionMode: "parallel",
     description:
-      "Ask the worker model one question, optionally about part of a loaded handle (whole handle, one file, a line or character range) or literal text. Returns text plus stop_reason, truncated, empty, duration_ms and usage. Check status before aggregating; an empty truncated result carries error, not a usable answer. Ask for NONE explicitly for no matches. No automatic retries. With background: true, returns { job } at once (collect with rlm_wait).",
+      "Ask the worker model one question, optionally about part of a loaded handle (whole handle, one file, a line or character range) or literal text. Returns text plus stop_reason, truncated, empty, duration_ms and usage. Check status before aggregating; an empty truncated result carries error, not a usable answer. Ask for NONE explicitly for no matches. Fixed pacing makes one physical call; adaptive pacing may partition, retry provider-confirmed input-size failures, and synthesize under bounded budgets. With background: true, returns { job } at once (collect with rlm_wait).",
     parameters: QueryParams,
     prepareArguments: prepareQueryItem as (args: unknown) => QueryParamsT,
     outputSchema: Type.Union([QueryOutput, JobStarted]),
@@ -472,6 +524,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
     outputSchema: Type.Object({ done: Type.Array(JobViewOutput), pending: Type.Array(JobViewOutput) }),
     async execute(_id, p, signal) {
       const r = await jobs.wait(p.jobs, { timeoutMs: p.timeout_ms ?? 300_000, any: p.any, signal });
+      deps.onActivity?.("jobs");
       // SAFETY: job views contain only JSON fields.
       const value = r as unknown as Json;
       const failed = r.done.filter((d) => d.error !== undefined).length;
@@ -522,7 +575,13 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
           if (e.text === undefined || !e.file) return selectText(store, e);
           return { label: `${e.file} (pasted)`, text: selectText(store, { ...e, file: undefined }).text };
         });
-        const r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
+        deps.onActivity?.("advise_start");
+        let r: Awaited<ReturnType<Advisor["review"]>>;
+        try {
+          r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
+        } finally {
+          deps.onActivity?.("advise_end");
+        }
         const action =
           r.verdict === "approve"
             ? undefined

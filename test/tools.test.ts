@@ -43,11 +43,17 @@ function setup(env: RecurseConfigFile = { worker: "llamacpp/flint" }, depth = 0,
     model: undefined,
     modelRegistry: {
       find: (provider: string, id: string) => ({ provider, id }),
-      streamSimple(_m: unknown, c: { messages: { content: string }[] }) {
+      streamSimple(_m: unknown, c: { messages: { content: string }[] }, options?: { signal?: AbortSignal }) {
         return { result: async () => {
         const p = c.messages[0]?.content ?? "";
         prompts.push(p);
+        if (p.includes("HANG")) {
+          return new Promise((_resolve, reject) => options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+        }
         if (p.includes("FAIL")) return { content: [], stopReason: "error", errorMessage: "worker down" };
+        if (p.includes("Synthesize the partial worker results") && p.includes("SYNTH_PARTIAL")) {
+          return { content: [{ type: "text", text: "partial final" }], stopReason: "length" };
+        }
         if (p === "EMPTY_LENGTH") return { content: [], stopReason: "length", usage: { input: 1, output: 512 } };
         if (p === "PARTIAL") return { content: [{ type: "text", text: "part" }], stopReason: "length" };
         if (p === "EMPTY_STOP") return { content: [], stopReason: "stop" };
@@ -111,6 +117,32 @@ describe("registered tools", () => {
     expect(setup({ maxDepth: 0 }).tools.has("rlm_query")).toBe(false);
     expect([...tools.values()].every((t) => t.exposure === "codemode")).toBe(true);
     expect(setup({ exposure: "direct" }).tools.get("rlm_load")?.exposure).toBe("direct");
+  });
+
+  it("keeps fixed query output unchanged and reports optional adaptive pacing with a valid schema", async () => {
+    const fixed = setup();
+    expect((await fixed.call("llm_query", { prompt: "q", text: "small" })).structuredContent).not.toHaveProperty("pacing");
+
+    const adaptive = setup({
+      worker: "llamacpp/flint", promptPacing: "adaptive", maxPromptChars: 1000,
+      adaptiveMinPromptChars: 1000, adaptiveMaxCalls: 16,
+    });
+    const result = (await adaptive.call("llm_query", { prompt: "q", text: "x".repeat(2200) })).structuredContent;
+    expect(result).toMatchObject({ pacing: { mode: "adaptive", calls: expect.any(Number), synthesis_depth: 1 } });
+    expect((result as { pacing: { calls: number } }).pacing.calls).toBeGreaterThan(1);
+
+    const batch = (await adaptive.call("llm_query_batched", {
+      queries: [{ prompt: "a", text: "x".repeat(1200) }, { prompt: "b", text: "y".repeat(1200) }],
+    })).structuredContent as { results: { pacing?: { calls: number } }[] };
+    expect(batch.results).toHaveLength(2);
+    expect(batch.results.every((item) => (item.pacing?.calls ?? 0) > 1)).toBe(true);
+
+    const partial = await adaptive.call("llm_query", { prompt: "SYNTH_PARTIAL", text: "x".repeat(2200) });
+    expect(partial.structuredContent).toMatchObject({ text: "partial final", truncated: true, stop_reason: "length" });
+    const partialBatch = (await adaptive.call("llm_query_batched", {
+      queries: [{ prompt: "SYNTH_PARTIAL", text: "x".repeat(2200) }],
+    })).structuredContent as { results: Record<string, unknown>[] };
+    expect(partialBatch.results[0]).toMatchObject({ text: "partial final", truncated: true, stop_reason: "length" });
   });
 
   it("loads, peeks and queries with structured results", async () => {
@@ -343,6 +375,24 @@ describe("background jobs", () => {
     expect((byJob[batch.job] as { results: unknown[] }).results).toEqual([expect.objectContaining({ text: "len=1" }), { error: "worker llamacpp/flint failed: worker down" }]);
     expect(byJob[child.job]).toMatchObject({ answer: "child@1: trace it", depth: 1, model: "llamacpp/flint" });
     expect(children).toHaveLength(1);
+  });
+
+  it("cancels adaptive background batches without leaking their workflow or limiter slot", async () => {
+    const { call } = setup({
+      worker: "llamacpp/flint", promptPacing: "adaptive", concurrency: 1, maxPromptChars: 1000,
+      adaptiveMinPromptChars: 1000, adaptiveMaxCalls: 16,
+    });
+    const started = (await call("llm_query_batched", {
+      queries: [
+        { prompt: "HANG", text: "x".repeat(1800) },
+        { prompt: "HANG", text: "y".repeat(1800) },
+      ],
+      background: true,
+    })).structuredContent as { job: string };
+    expect((await call("rlm_jobs", { cancel: [started.job] })).structuredContent).toMatchObject({ cancelled: [started.job] });
+    const waited = (await call("rlm_wait", { jobs: [started.job] })).structuredContent as { done: { status: string; error?: string }[] };
+    expect(waited.done).toEqual([expect.objectContaining({ status: "cancelled", error: "cancelled" })]);
+    await expect(call("llm_query", { prompt: "after cancellation" })).resolves.toMatchObject({ structuredContent: { text: expect.any(String) } });
   });
 
   it("validates context and model before starting, lists and cancels jobs", async () => {

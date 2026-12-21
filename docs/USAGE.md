@@ -28,6 +28,28 @@ return results;
 
 A batch accepts at most 256 queries. Split larger file lists into batches. Worker calls obey the shared `concurrency` and `maxCalls` settings.
 
+## Adaptive prompt pacing
+
+`promptPacing: "fixed"` is the default. It preserves one physical call per `llm_query` and rejects prompts above `maxPromptChars`.
+
+Set `promptPacing: "adaptive"` to preflight large context locally. Adaptive mode partitions loaded handles by file metadata, then by line or character boundaries. Literal and range contexts remain one source part before splitting. It maps the original prompt over the partitions and reduces the answers through bounded synthesis rounds.
+
+```json
+{
+  "promptPacing": "adaptive",
+  "maxPromptChars": 200000,
+  "adaptiveMinPromptChars": 1000,
+  "adaptiveMaxCalls": 16,
+  "adaptiveMaxDepth": 4
+}
+```
+
+`maxPromptChars` remains an absolute cap for every physical request. Provider-confirmed input-size errors shrink the operating window and retry inside the same tool call. Output truncation, rate limits, overload, authentication failures, and task errors do not resize the window.
+
+Adaptive results add `pacing` with physical call count, retry count, partition count, synthesis depth, and window sizes. Fixed results omit it.
+
+Ownership is per public worker operation. One `llm_query` owns one adaptive controller. Each `llm_query_batched` item owns a separate controller. A background job keeps its controllers until it finishes or is cancelled. Worker calls made inside recursive children and SUBAGENTS_RPC spawns start new operations; they do not borrow the parent's adaptive call budget. `maxCalls` and `concurrency` still cover every physical worker call across the process. `rlm_advise` remains fixed mode.
+
 ## Search before querying
 
 Find candidate files with `rlm_peek({ handle, pattern, files_only: true })`. Send only those files or selected ranges to `llm_query`. Path-only searches stop at the first matching line in each file. To read around a match, pass its file and line back: `rlm_peek({ handle, file: m.file, lines: { start: m.line, count: 20 } })`.
@@ -126,15 +148,16 @@ Worker answers can stay in codemode `store`/`load`; for searchable aggregates ex
 
 - Codemode has 256 MB of VM memory. Return summaries rather than accumulated source text.
 - `maxLoadBytes` limits each load of paths or literal text, not total handle-store memory.
-- `maxPromptChars` limits each worker prompt, including the context wrapper. Split larger inputs.
-- `maxCalls` counts worker queries across the tree, including queries made by children. It does not count child-agent model turns.
+- `maxPromptChars` is the finite cap for every physical worker prompt, including the context wrapper. Fixed mode rejects larger input. Adaptive mode partitions it.
+- `adaptiveMaxCalls` and `adaptiveMaxDepth` bound one adaptive public operation. Failure to fit or make strict synthesis progress returns one terminal error.
+- `maxCalls` counts every physical worker call across the tree, including adaptive retries, maps, synthesis calls, and queries made by children. It does not count child-agent model turns.
 - `concurrency` limits worker queries. Queued requests cancelled before provider invocation do not consume `maxCalls`.
 - `childConcurrency` limits child sessions per depth (default `1`). Separate depth pools allow parents to await descendants without deadlock.
 - `childMaxTurns` limits assistant turns in each child (default `8`).
 - `maxDepth` limits recursion. A child at that depth has no `rlm_query` tool.
 - Children load no other extensions, skills, context files or session file. They do get model providers registered by the parent's extensions. They have no `bash`, `edit` or `write`. They are read-only, not a filesystem sandbox.
 - `childTimeoutMs` starts when a child acquires its slot, before SDK initialization. Cancellation, turn limits and timeouts reject rather than return a partial answer. Late-created sessions are disposed too.
-- `workerMaxTokens` caps output including reasoning (default `512`); per-call `max_tokens` wins. `workerThinking` defaults to `off` and `workerTemperature` to `0`. Pi maps reasoning controls where the selected model/provider supports them. Inspect `stop_reason`, `truncated`, `empty`, usage and `duration_ms` on both single and batch results. Empty length-limited results include `error`. Partial answers are still truncated, not complete. No automatic retries.
+- `workerMaxTokens` caps output including reasoning (default `512`); per-call `max_tokens` wins. `workerThinking` defaults to `off` and `workerTemperature` to `0`. Pi maps reasoning controls where the selected model/provider supports them. Inspect `stop_reason`, `truncated`, `empty`, usage, `duration_ms`, and optional `pacing` on both single and batch results. Empty length-limited results include `error`. Partial answers are still truncated, not complete. Adaptive mode retries input-size failures only.
 - `file` can be narrowed by `lines` or `chars`, which then count within the file. `lines` and `chars` exclude each other, and `text` excludes every other selector and `handle`. File suffixes must be unique; use exact paths for duplicate basenames.
 - `max_chars` clips file/range peeks, not regex match/context strings. A long matching line can produce a large result. JavaScript regexes run synchronously; avoid patterns with excessive backtracking.
 
