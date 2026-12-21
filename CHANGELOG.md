@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.8](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.7...pi-recurse-v0.1.8) (2026-12-21)
+
+
+### Features
+
+* add adaptive prompt pacing ([4ee5748](https://github.com/trvon/pi-recurse/commit/4ee57483b22b2201769b5f9fa71938ec7cc8af2c))
+* show background RLM job and advisor status in TUI status bar ([024a1a0](https://github.com/trvon/pi-recurse/commit/024a1a085ab634a5ff6d5ce6bb968e8a66aff5e6))
+* show background RLM job and advisor status in TUI status bar ([0820e9b](https://github.com/trvon/pi-recurse/commit/0820e9bfd1ab5748ef4d1dab0b3ad4aca1d26e12))
+
+
+### Bug Fixes
+
+* avoid ambiguous status regex ([b622064](https://github.com/trvon/pi-recurse/commit/b62206445d0dccd2dbe1f32210447c98b1ec059c))
+* parse wrapped status codes safely ([20a28d1](https://github.com/trvon/pi-recurse/commit/20a28d1c229be66b17088501de6cb4647c0012b5))
+
 ## [0.1.7](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.6...pi-recurse-v0.1.7) (2026-12-16)
 
 
