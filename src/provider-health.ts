@@ -77,7 +77,7 @@ function extractRetryAfterMs(error: unknown, lower: string): number | undefined 
     }
   }
   const m =
-    /\bretry[- ]?after\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|s|sec(?:onds?)?|m|min(?:utes?)?|h|hours?)?\b/.exec(lower) ??
+    /\bretry[- ]?after(?:\s*[:=]\s*|\s+)(\d+(?:\.\d+)?)\s*(ms|s|sec(?:onds?)?|m|min(?:utes?)?|h|hours?)?\b/.exec(lower) ??
     /\btry again in\s+(\d+(?:\.\d+)?)\s*(ms|s|sec(?:onds?)?|m|min(?:utes?)?|h|hours?)\b/.exec(lower) ??
     /\bretrydelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)\s*(ms|s|m)\b/.exec(lower);
   return m ? parseDurationMs(m[1]!, m[2]) : undefined;
