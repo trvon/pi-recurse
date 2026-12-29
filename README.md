@@ -69,7 +69,7 @@ Tools default to `exposure: "codemode"` and return structured values rather than
 
 | Surface | Purpose |
 |---|---|
-| `/recurse` | Show active settings, config file sources, and warnings |
+| `/recurse` | Show active settings, config file sources, warnings, and provider health (`/recurse reset` clears quota/billing pauses) |
 | `rlm_load({ paths?, text?, exclude? })` | Load files, globs, or literal text into a handle; skips binaries and common build/vendor directories |
 | `rlm_peek({ handle?, pattern? \| file? \| lines? \| chars? \| list_files?, ... })` | Search lines, read a file or slice, or list files without dumping the full handle |
 | `llm_query({ prompt, handle?, file?, lines?, chars?, text?, system?, model?, max_tokens?, background? })` | Ask the worker model about selected text |
@@ -104,6 +104,7 @@ Every key is optional. Invalid values and unknown keys warn on startup and keep 
 | Key | Default | Meaning |
 |---|---|---|
 | `worker` | session model | Worker as `"provider/model"` (or `null` for session model). |
+| `workerFallback` | `null` | Optional fallback `"provider/model"` for worker/child calls when primary hits a quota or billing limit. Unset falls back to the active session model. |
 | `preferLocalSessionModel` | `true` | Use a locally served session model instead of `worker` / `childModel`. Per-call `model` still wins. |
 | `workerSystemPrompt` | grounded-answer prompt | Default system prompt for worker calls without `system`. `null` sends none. |
 | `concurrency` | `2` | Concurrent worker queries across the recursion tree. |
@@ -126,7 +127,9 @@ Every key is optional. Invalid values and unknown keys warn on startup and keep 
 | `childTimeoutMs` | `600000` | Child wall-clock deadline in ms (at most `2147483647`). |
 | `childConcurrency` | `1` | Active child sessions per depth (at most `childConcurrency * maxDepth` total). |
 | `childMaxTurns` | `8` | Maximum assistant turns per child before cancellation. |
-| `advisor` | `null` | Stronger model for `rlm_advise`, as `"provider/model"`. Never falls back to another model. |
+| `advisor` | `null` | Stronger model for `rlm_advise`, as `"provider/model"`. Never falls back to the session model. |
+| `advisorFallback` | `null` | Optional fallback `"provider/model"` for `rlm_advise` when `advisor` hits a quota or billing limit. Never self-reviews the session model. |
+| `quotaCooldownMs` | `60000` | Base cooldown in ms after a quota/rate-limit error before a single paced probe (`1000` to `900000`, doubles on consecutive failures). |
 | `advisorThinking` | `"medium"` | Advisor reasoning: `off`, `minimal`, `low`, `medium`, `high`. |
 | `advisorMaxTokens` | `8192` | Output-token cap per review, including reasoning. Truncation is an error. |
 | `advisorMaxCalls` | `null` (unlimited) | Optional review cap per Pi process, separate from `maxCalls`. |
@@ -134,9 +137,9 @@ Every key is optional. Invalid values and unknown keys warn on startup and keep 
 
 Model selection order:
 
-- Worker: per-call `model` -> `worker` -> current session model (local session model wins over `worker` when `preferLocalSessionModel` is `true`).
-- Child: per-call `model` -> `childModel` -> `worker` -> current session model (local session model wins over `childModel` and `worker` when `preferLocalSessionModel` is `true`).
-- Advisor: `advisor` only.
+- Worker: per-call `model` -> `worker` -> current session model (local session model wins over `worker` when `preferLocalSessionModel` is `true`). On quota/billing limits, falls back to `workerFallback` or the active session model.
+- Child: per-call `model` -> `childModel` -> `worker` -> current session model (local session model wins over `childModel` and `worker` when `preferLocalSessionModel` is `true`). On quota/billing limits, falls back to `workerFallback` or the active session model.
+- Advisor: `advisor` -> `advisorFallback` (only on quota/billing limits, and never when equal to the session model). If unavailable, reviews pause until cooldown elapses or `/recurse reset` is run.
 
 Models must exist in Pi's registry (`models.json`, built-in providers, or provider extensions).
 

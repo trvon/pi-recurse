@@ -9,6 +9,8 @@ export type PromptPacing = "fixed" | "adaptive";
 export interface RecurseConfig {
   /** Worker model as "provider/model". Unset: the session's current model. */
   worker: { provider: string; model: string } | undefined;
+  /** Optional fallback worker/child model as "provider/model" on quota/billing limits. Unset: falls back to session model. */
+  workerFallback: { provider: string; model: string } | undefined;
   /**
    * When the session model is served from this machine or the local network (llama.cpp, Ollama,
    * LM Studio, vLLM...), use it for workers and children instead of `worker` / `childModel`: it is
@@ -57,6 +59,10 @@ export interface RecurseConfig {
   childMaxTurns: number;
   /** Stronger model that reviews work through rlm_advise. Unset: no rlm_advise tool. */
   advisor: { provider: string; model: string } | undefined;
+  /** Optional fallback advisor model as "provider/model" on quota/billing limits. Never self-reviews the session model. */
+  advisorFallback: { provider: string; model: string } | undefined;
+  /** Base cooldown in ms after a quota/rate-limit error before a paced probe (doubles up to 15m). */
+  quotaCooldownMs: number;
   /** Thinking level for reviews. */
   advisorThinking: ThinkingLevel;
   /** Output budget per review, including reasoning tokens. */
@@ -72,6 +78,7 @@ export interface RecurseConfig {
 /** The JSON file format: every key optional, models as "provider/model" strings. */
 export interface RecurseConfigFile {
   worker?: string | null;
+  workerFallback?: string | null;
   preferLocalSessionModel?: boolean;
   workerSystemPrompt?: string | null;
   concurrency?: number;
@@ -94,6 +101,8 @@ export interface RecurseConfigFile {
   childConcurrency?: number;
   childMaxTurns?: number;
   advisor?: string | null;
+  advisorFallback?: string | null;
+  quotaCooldownMs?: number;
   advisorThinking?: ThinkingLevel;
   advisorMaxTokens?: number;
   advisorMaxCalls?: number | null;
@@ -112,6 +121,7 @@ export const WORKER_SYSTEM_PROMPT =
 
 export const DEFAULTS: RecurseConfig = {
   worker: undefined,
+  workerFallback: undefined,
   preferLocalSessionModel: true,
   workerSystemPrompt: WORKER_SYSTEM_PROMPT,
   concurrency: 2,
@@ -134,6 +144,8 @@ export const DEFAULTS: RecurseConfig = {
   childConcurrency: 1,
   childMaxTurns: 8,
   advisor: undefined,
+  advisorFallback: undefined,
+  quotaCooldownMs: 60_000,
   advisorThinking: "medium",
   advisorMaxTokens: 8192,
   advisorMaxCalls: undefined,
@@ -159,12 +171,14 @@ const INTEGERS = {
   maxLoadFiles: 1,
   maxDepth: 0,
   childTimeoutMs: 1000,
+  quotaCooldownMs: 1000,
 } as const satisfies Partial<Record<keyof RecurseConfigFile, number>>;
 
 /** setTimeout fires at once for longer delays. */
 const INTEGER_MAXIMUMS: Partial<Record<keyof RecurseConfigFile, number>> = {
   adaptiveMaxCalls: 256,
   adaptiveMaxDepth: 8,
+  quotaCooldownMs: 15 * 60_000,
 };
 
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
@@ -211,10 +225,10 @@ export function resolveConfig(layers: { source: string; data: unknown }[]): Load
         if (value === null) config[target] = undefined;
         else if (typeof value === "string" && parseModelSpec(value)) config[target] = parseModelSpec(value);
         else bad(key, 'must look like "provider/model" (or null for the session model)');
-      } else if (key === "advisor") {
-        if (value === null) config.advisor = undefined;
-        else if (typeof value === "string" && parseModelSpec(value)) config.advisor = parseModelSpec(value);
-        else bad(key, 'must look like "provider/model" (or null for no advisor)');
+      } else if (key === "advisor" || key === "advisorFallback" || key === "workerFallback") {
+        if (value === null) config[key] = undefined;
+        else if (typeof value === "string" && parseModelSpec(value)) config[key] = parseModelSpec(value);
+        else bad(key, 'must look like "provider/model" (or null to unset)');
       } else if (key === "maxCalls" || key === "advisorMaxCalls") {
         if (value === null) config[key] = undefined;
         else if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= Number.MAX_SAFE_INTEGER) config[key] = value;
@@ -285,6 +299,7 @@ export function describeConfig(config: RecurseConfig): RecurseConfigFile {
   const spec = (m: RecurseConfig["worker"]) => (m ? `${m.provider}/${m.model}` : null);
   return {
     worker: spec(config.worker),
+    workerFallback: spec(config.workerFallback),
     preferLocalSessionModel: config.preferLocalSessionModel,
     workerSystemPrompt: config.workerSystemPrompt ?? null,
     concurrency: config.concurrency,
@@ -307,6 +322,8 @@ export function describeConfig(config: RecurseConfig): RecurseConfigFile {
     childConcurrency: config.childConcurrency,
     childMaxTurns: config.childMaxTurns,
     advisor: spec(config.advisor),
+    advisorFallback: spec(config.advisorFallback),
+    quotaCooldownMs: config.quotaCooldownMs,
     advisorThinking: config.advisorThinking,
     advisorMaxTokens: config.advisorMaxTokens,
     advisorMaxCalls: config.advisorMaxCalls ?? null,

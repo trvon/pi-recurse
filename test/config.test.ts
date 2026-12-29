@@ -52,7 +52,7 @@ describe("configuration edge cases", () => {
 
   it("formats every effective setting, including direct exposure", () => {
     expect(describeConfig({ ...DEFAULTS, exposure: "direct" })).toEqual({
-      worker: null, advisor: null, advisorThinking: "medium", advisorMaxTokens: 8192, advisorMaxCalls: null, advisorMaxPromptChars: 200_000, preferLocalSessionModel: true, workerSystemPrompt: WORKER_SYSTEM_PROMPT, childModel: null, concurrency: 2, maxCalls: null, maxPromptChars: 200_000,
+      worker: null, workerFallback: null, advisor: null, advisorFallback: null, quotaCooldownMs: 60_000, advisorThinking: "medium", advisorMaxTokens: 8192, advisorMaxCalls: null, advisorMaxPromptChars: 200_000, preferLocalSessionModel: true, workerSystemPrompt: WORKER_SYSTEM_PROMPT, childModel: null, concurrency: 2, maxCalls: null, maxPromptChars: 200_000,
       promptPacing: "fixed", adaptiveMinPromptChars: 1000, adaptiveMaxCalls: 16, adaptiveMaxDepth: 4,
       maxLoadBytes: 67_108_864, maxLoadFiles: 5000, exposure: "direct", maxDepth: 2,
       childThinking: "low", childTimeoutMs: 600_000, steer: true,
