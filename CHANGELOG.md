@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.9](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.8...pi-recurse-v0.1.9) (2026-12-29)
+
+
+### Features
+
+* add paced quota/billing circuit breaker and fallback routing ([8c19eab](https://github.com/trvon/pi-recurse/commit/8c19eabbe10db7e64b106982a292706947629646))
+* add paced quota/billing circuit breaker and fallback routing ([4cc4efb](https://github.com/trvon/pi-recurse/commit/4cc4efbf12bc286177e07478d281744ce026dfd8))
+
+
+### Bug Fixes
+
+* avoid polynomial backtracking in retry-after regex ([45f5d5d](https://github.com/trvon/pi-recurse/commit/45f5d5d7f79d0ead9ff52d792cbd4cdaffd4b675))
+
 ## [0.1.8](https://github.com/trvon/pi-recurse/compare/pi-recurse-v0.1.7...pi-recurse-v0.1.8) (2026-12-21)
 
 
