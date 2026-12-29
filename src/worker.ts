@@ -14,6 +14,7 @@ import {
   renderPrompt,
   requestChars,
 } from "./prompt-pacing.js";
+import { formatDuration, ProviderHealth, type ProviderLimitKind } from "./provider-health.js";
 
 /** The parts of pi's model registry this extension uses. */
 export interface ModelRuntime {
@@ -112,6 +113,25 @@ class ProviderResponseError extends Error {
   }
 }
 
+export class ProviderUnavailableError extends Error {
+  constructor(
+    readonly label: string,
+    readonly model: string,
+    readonly kind: ProviderLimitKind,
+    readonly state: "cooldown" | "disabled",
+    readonly remainingMs?: number,
+    readonly detail?: string,
+  ) {
+    const why =
+      state === "disabled"
+        ? `${kind} limit reached (disabled for this session; run /recurse reset after resolving)`
+        : remainingMs && remainingMs > 0
+          ? `${kind} limit reached (paused for ${formatDuration(remainingMs)})`
+          : `${kind} limit reached (probe already in progress)`;
+    super(`${label} ${model} unavailable: ${why}`);
+  }
+}
+
 class InputSizeRejection extends Error {
   constructor(readonly attemptedChars: number, cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -201,6 +221,7 @@ export class Worker {
   private calls = 0;
   private readonly limiter: Limiter;
   private readonly childLimiters = new Map<number, Limiter>();
+  private readonly health: ProviderHealth;
 
   constructor(
     private readonly config: RecurseConfig,
@@ -211,8 +232,14 @@ export class Worker {
       label: "worker",
       temperature: config.workerTemperature,
     },
+    health?: ProviderHealth,
   ) {
     this.limiter = new Limiter(config.concurrency);
+    this.health = health ?? new ProviderHealth({ baseCooldownMs: config.quotaCooldownMs });
+  }
+
+  get providerHealth(): ProviderHealth {
+    return this.health;
   }
 
   /** Limit active children per depth, not globally: a parent must be able to await a descendant. */
@@ -253,6 +280,49 @@ export class Worker {
     if (!sessionModel) throw new Error("no worker model: set worker in pi-recurse.json or pick a session model");
     const m = sessionModel as { provider?: string; id?: string };
     return { model: sessionModel, name: `${m.provider ?? "?"}/${m.id ?? "?"}` };
+  }
+
+  /** Try configured workerFallback, then active sessionModel (when distinct from primary). Never used for rlm_advise. */
+  private tryAcquireFallback(runtime: ModelRuntime, sessionModel: unknown, primaryName: string): ResolvedModel | undefined {
+    if (this.role.tool === "rlm_advise") return undefined;
+    const candidates: ResolvedModel[] = [];
+    const fb = this.config.workerFallback;
+    if (fb) {
+      const fbName = `${fb.provider}/${fb.model}`;
+      if (fbName !== primaryName) {
+        const model = runtime.find(fb.provider, fb.model);
+        if (model) candidates.push({ model, name: fbName });
+      }
+    }
+    if (sessionModel !== undefined) {
+      const m = sessionModel as { provider?: string; id?: string };
+      const sessionName = `${m.provider ?? "?"}/${m.id ?? "?"}`;
+      if (sessionName !== primaryName && !candidates.some((c) => c.name === sessionName)) {
+        candidates.push({ model: sessionModel, name: sessionName });
+      }
+    }
+    for (const candidate of candidates) {
+      if (this.health.tryAcquire(candidate.name).allowed) return candidate;
+    }
+    return undefined;
+  }
+
+  /**
+   * Resolve a healthy model for worker or child calls: prefers primary, falls back to
+   * workerFallback or sessionModel when primary is in quota cooldown or billing-disabled.
+   */
+  resolveAvailableModel(
+    runtime: ModelRuntime,
+    sessionModel: unknown,
+    override?: string,
+    configured: RecurseConfig["worker"] = this.config.worker,
+  ): ResolvedModel {
+    const primary = this.resolveModel(runtime, sessionModel, override, configured);
+    const acq = this.health.tryAcquire(primary.name);
+    if (acq.allowed) return primary;
+    const fallback = this.tryAcquireFallback(runtime, sessionModel, primary.name);
+    if (fallback) return fallback;
+    throw new ProviderUnavailableError(this.role.label, primary.name, acq.kind, acq.state, acq.remainingMs, acq.detail);
   }
 
   buildPrompt(input: QueryInput): string {
@@ -308,15 +378,20 @@ export class Worker {
           : undefined;
         recordUsageFields(usage, thrownUsage);
       }
+      this.health.recordFailure(resolved.name, error);
       throw error;
     }
     if (usage) recordUsage(usage, message);
     if (message.stopReason === "error" || message.stopReason === "aborted") {
-      throw new ProviderResponseError(
+      const err = new ProviderResponseError(
         message.stopReason,
         `${this.role.label} ${resolved.name} failed: ${message.errorMessage ?? message.stopReason}`,
       );
+      if (message.stopReason === "error") this.health.recordFailure(resolved.name, err);
+      else this.health.releaseProbe(resolved.name);
+      throw err;
     }
+    this.health.recordSuccess(resolved.name);
     const text = message.content
       .filter((content) => content.type === "text")
       .map((content) => content.text ?? "")
@@ -478,9 +553,9 @@ export class Worker {
     throw this.adaptiveFailure(`synthesis exceeded adaptiveMaxDepth=${this.config.adaptiveMaxDepth}`);
   }
 
-  private async adaptiveQuery(runtime: ModelRuntime, sessionModel: unknown, input: QueryInput, signal?: AbortSignal): Promise<QueryResult> {
+  private async adaptiveQuery(runtime: ModelRuntime, sessionModel: unknown, input: QueryInput, signal?: AbortSignal, resolvedOverride?: ResolvedModel): Promise<QueryResult> {
     const started = performance.now();
-    const resolved = this.resolveModel(runtime, sessionModel, input.model);
+    const resolved = resolvedOverride ?? this.resolveAvailableModel(runtime, sessionModel, input.model);
     const pacing = new AdaptivePacingController({
       maxPromptChars: this.config.maxPromptChars,
       minPromptChars: this.config.adaptiveMinPromptChars,
@@ -554,11 +629,32 @@ export class Worker {
 
   async query(runtime: ModelRuntime, sessionModel: unknown, input: QueryInput, signal?: AbortSignal): Promise<QueryResult> {
     signal?.throwIfAborted();
-    if (this.config.promptPacing === "adaptive" && this.role.tool === "llm_query") {
-      return this.adaptiveQuery(runtime, sessionModel, input, signal);
+    const resolved = this.resolveAvailableModel(runtime, sessionModel, input.model);
+    const runWith = (target: ResolvedModel) => {
+      if (this.config.promptPacing === "adaptive" && this.role.tool === "llm_query") {
+        return this.adaptiveQuery(runtime, sessionModel, input, signal, target);
+      }
+      const prompt = this.buildPrompt(input);
+      return this.physicalQuery(runtime, target, input, prompt, signal);
+    };
+    try {
+      return await runWith(resolved);
+    } catch (error) {
+      this.health.releaseProbe(resolved.name);
+      if (signal?.aborted) throw error;
+      // If primary just tripped quota/billing, immediately retry once on a healthy fallback.
+      if (this.health.blocked(resolved.name)) {
+        const fallback = this.tryAcquireFallback(runtime, sessionModel, resolved.name);
+        if (fallback) {
+          try {
+            return await runWith(fallback);
+          } catch (fallbackError) {
+            this.health.releaseProbe(fallback.name);
+            throw fallbackError;
+          }
+        }
+      }
+      throw error;
     }
-    const resolved = this.resolveModel(runtime, sessionModel, input.model);
-    const prompt = this.buildPrompt(input);
-    return this.physicalQuery(runtime, resolved, input, prompt, signal);
   }
 }

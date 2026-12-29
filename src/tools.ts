@@ -578,7 +578,7 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
         deps.onActivity?.("advise_start");
         let r: Awaited<ReturnType<Advisor["review"]>>;
         try {
-          r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal);
+          r = await advisor.review(workerRuntime(ctx.modelRegistry), { task: p.task, work: p.work, focus: p.focus, evidence }, signal, ctx.model);
         } finally {
           deps.onActivity?.("advise_end");
         }
@@ -622,32 +622,50 @@ export function registerTools(pi: ExtensionAPI, deps: ToolDeps): void {
       validateContext(p);
       // Validate model selection before allocating a private slice: the call's model, else the
       // child model, else the worker (a local session model wins over both, see resolveModel).
-      const { model, name } = worker.resolveModel(workerRuntime(ctx.modelRegistry), ctx.model, p.model, config.child ?? config.worker);
+      // Falls back to workerFallback or sessionModel when primary is in quota cooldown or billing-disabled.
+      const { model, name } = worker.resolveAvailableModel(workerRuntime(ctx.modelRegistry), ctx.model, p.model, config.child ?? config.worker);
       // a background run outlives this tool call, so it reports no progress through onUpdate
-      const run = (signal: AbortSignal | undefined, update: typeof onUpdate) => worker.runChild(deps.depth + 1, async () => {
-      const sliced = p.text !== undefined || Boolean(p.file || p.lines || p.chars);
-      let handle: string | undefined;
-      if (sliced) {
-        const { label, text } = selectText(store, p);
-        handle = store.loadText(text, label, { internal: true }).handle;
-      } else {
-        // an explicit reference must resolve; with none, give the child the latest handle if any
-        handle = p.handle !== undefined ? store.resolve(p.handle) : store.latest();
+      const run = async (signal: AbortSignal | undefined, update: typeof onUpdate) => {
+        try {
+          return await worker.runChild(deps.depth + 1, async () => {
+            const sliced = p.text !== undefined || Boolean(p.file || p.lines || p.chars);
+            let handle: string | undefined;
+            if (sliced) {
+              const { label, text } = selectText(store, p);
+              handle = store.loadText(text, label, { internal: true }).handle;
+            } else {
+              // an explicit reference must resolve; with none, give the child the latest handle if any
+              handle = p.handle !== undefined ? store.resolve(p.handle) : store.latest();
+            }
+            const depth = deps.depth + 1;
+            const childStore = store.scope(handle ? [handle] : []);
+            try {
+              const handles = handle ? [summarize(store, handle)] : [];
+              update?.({ content: [{ type: "text", text: `sub-agent (depth ${depth}, ${name}) working` }], details: { depth } });
+              const r = await deps.runChild({ cwd: ctx.cwd, task: p.task, handles, store: childStore, depth, model, modelRegistry: ctx.modelRegistry, signal });
+              worker.providerHealth.recordSuccess(name);
+              return ok({ answer: r.answer, depth, model: name, ...(!sliced && handle ? { handle } : {}) }, r.answer);
+            } catch (error) {
+              worker.providerHealth.recordFailure(name, error);
+              throw error;
+            } finally {
+              // a slice made for this call is private to it
+              childStore.dispose();
+              if (sliced && handle) store.drop(handle);
+            }
+          }, signal);
+        } finally {
+          worker.providerHealth.releaseProbe(name);
+        }
+      };
+      if (p.background) {
+        try {
+          return started(jobs.start("rlm_query", labelOf(p.task), async (s) => (await run(s, undefined)).structuredContent), name);
+        } catch (error) {
+          worker.providerHealth.releaseProbe(name);
+          throw error;
+        }
       }
-      const depth = deps.depth + 1;
-      const childStore = store.scope(handle ? [handle] : []);
-      try {
-        const handles = handle ? [summarize(store, handle)] : [];
-        update?.({ content: [{ type: "text", text: `sub-agent (depth ${depth}, ${name}) working` }], details: { depth } });
-        const r = await deps.runChild({ cwd: ctx.cwd, task: p.task, handles, store: childStore, depth, model, modelRegistry: ctx.modelRegistry, signal });
-        return ok({ answer: r.answer, depth, model: name, ...(!sliced && handle ? { handle } : {}) }, r.answer);
-      } finally {
-        // a slice made for this call is private to it
-        childStore.dispose();
-        if (sliced && handle) store.drop(handle);
-      }
-      }, signal);
-      if (p.background) return started(jobs.start("rlm_query", labelOf(p.task), async (s) => (await run(s, undefined)).structuredContent), name);
       return run(signal, onUpdate);
     },
   });

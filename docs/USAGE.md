@@ -114,7 +114,7 @@ The model is guided to use it; there is nothing to trigger:
 - Its system prompt says to have finished work reviewed.
 - If it tries to finish without an approval after editing files or making three or more tool calls, it is sent back to get a review. After each rejection it is sent back again until approved (if it ignores a reminder without calling `rlm_advise`, the run settles with a warning).
 
-It is not sent back when the session already runs on the advisor's model, when the review failed, or when `advisorMaxCalls` is set and used up. When such work ends without an approval for any reason, a warning says so. The second answer follows the first in the transcript. `steer: false` turns the guidance off and leaves the tool.
+It is not sent back when the session already runs on the advisor's model, when the review failed, when the advisor is paused/disabled for a quota or billing limit, or when `advisorMaxCalls` is set and used up. When `advisor` hits a rate/quota limit (429), pi-recurse enters exponential cooldown (starting at `quotaCooldownMs`, capped at 15 minutes) and probes once after the cooldown elapses; on a billing/credit limit (402 / `insufficient_quota`), it disables the model until `/recurse reset`. If `advisorFallback` is set (and differs from the session model), reviews route to it while the primary is paused; otherwise review steering stands down quietly until recovery. `steer: false` turns the guidance off and leaves the tool.
 
 A review looks like this in a script:
 

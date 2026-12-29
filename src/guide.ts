@@ -181,6 +181,8 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
     const { provider, id } = ctx?.model ?? {};
     // A session already running on the advisor's model would only be reviewing itself.
     if (!advisor || !available("rlm_advise") || (provider === config.advisor?.provider && id === config.advisor?.model)) return;
+    // Stand down completely while the advisor is paused for quota cooldown or disabled for billing limits.
+    if (advisor.unavailableReason(ctx?.model)) return;
     if (advisor.callsLeft !== 0) add(advisorGuideline(reach));
     // Intermediate pi-loop turns (non-terminal workflow phases, polls, dynamic iterations) are not final answers.
     if (loopState?.suppressSettleHooks()) return;
@@ -192,9 +194,17 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
     run?.record(event.toolName, event.isError, event.details);
   });
 
-  pi.on("agent_before_settle", (event) => {
+  pi.on("agent_before_settle", (event, ctx) => {
     // Leave aborted and failed runs alone, and runs that go on anyway.
-    if (!run || loopState?.suppressSettleHooks() || event.outcome !== "completed" || event.continue || event.context.pendingMessages.length > 0 || advisor.callsLeft === 0) return undefined;
+    if (
+      !run ||
+      loopState?.suppressSettleHooks() ||
+      event.outcome !== "completed" ||
+      event.continue ||
+      event.context.pendingMessages.length > 0 ||
+      advisor.callsLeft === 0 ||
+      advisor.unavailableReason(ctx?.model)
+    ) return undefined;
     const due = run.next();
     if (!due) return undefined;
     const reminder = { type: "custom_message" as const, customType: "pi-recurse-review", content: reminderText(due, reach), display: false };
@@ -207,6 +217,8 @@ export function guideModel(pi: ExtensionAPI, config: RecurseConfig, advisor: Adv
     const reason = event.aborted || suppressed ? undefined : run?.unapproved();
     run = undefined;
     if (!reason) return;
+    // Quota/billing pause already notifies once on transition; avoid spamming per-turn failure warnings.
+    if (reason === "the review failed" && advisor.unavailableReason(ctx?.model)) return;
     const budget = advisor.callsLeft === 0 ? " (advisorMaxCalls is used up)" : "";
     try {
       ctx.ui.notify(`pi-recurse: this answer is not approved by the advisor: ${reason}${budget}`, "warning");
